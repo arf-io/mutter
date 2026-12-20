@@ -76,6 +76,20 @@ CoglTexture * meta_background_get_frame (MetaBackground *self,
                                          int             monitor_index);
 
 META_EXPORT
+gboolean meta_background_set_shader (MetaBackground  *self,
+                                     const char      *source,
+                                     GError         **error);
+
+META_EXPORT
+void meta_background_set_shader_params (MetaBackground *self,
+                                        int             max_fps,
+                                        double          render_scale);
+
+META_EXPORT
+void meta_background_set_shader_paused (MetaBackground *self,
+                                        gboolean        paused);
+
+META_EXPORT
 void meta_background_set_blend_textures (MetaBackground          *self,
                                          CoglTexture             *texture1,
                                          CoglTexture             *texture2,

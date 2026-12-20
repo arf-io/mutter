@@ -90,6 +90,17 @@ struct _MetaBackground
   /* The window source went away (e.g. the helper crashed): keep showing its
    * last frame, until anything else changes */
   gboolean frozen;
+
+  /* Live source: a fragment shader (Shadertoy mainImage subset) */
+  CoglPipeline *shader_pipeline;
+  int shader_max_fps;
+  double shader_render_scale;
+  gboolean shader_paused;
+  guint shader_timeout_id;
+  int64_t shader_last_tick_us;
+  int64_t shader_time_us;
+  int64_t shader_delta_us;
+  int shader_frame;
 };
 
 /* How long invalidations may go unpainted before a live background counts as
@@ -213,7 +224,7 @@ meta_background_get_property (GObject      *object,
 static gboolean
 need_prerender (MetaBackground *self)
 {
-  if (self->window_actor || self->frozen)
+  if (self->window_actor || self->frozen || self->shader_pipeline)
     return TRUE;
 
   if (self->texture1 == NULL && self->texture2 == NULL)
@@ -249,6 +260,7 @@ meta_background_dispose (GObject *object)
   MetaBackground *self = META_BACKGROUND (object);
 
   clear_window_source (self);
+  meta_background_set_shader (self, NULL, NULL);
 
   free_color_texture (self);
   free_wallpaper_texture (self);
@@ -731,6 +743,100 @@ get_window_texture (MetaBackground *self)
  * for pixel: consumers that scale the background down (overview, workspace
  * thumbnails) sample it with mipmaps, which client (dmabuf) buffers can't
  * have, and it decouples us from the client's buffer release. */
+static void
+set_shader_uniforms (MetaBackground *self,
+                     CoglPipeline   *pipeline,
+                     int             width,
+                     int             height)
+{
+  g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+  float resolution[3] = { width, height, 1.0f };
+  float date[4] = {
+    g_date_time_get_year (now),
+    g_date_time_get_month (now) - 1,
+    g_date_time_get_day_of_month (now),
+    (float) (g_date_time_get_hour (now) * 3600 +
+             g_date_time_get_minute (now) * 60 +
+             g_date_time_get_seconds (now)),
+  };
+  float mouse[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+#define LOCATION(name) cogl_pipeline_get_uniform_location (pipeline, name)
+  cogl_pipeline_set_uniform_float (pipeline, LOCATION ("iResolution"),
+                                   3, 1, resolution);
+  cogl_pipeline_set_uniform_1f (pipeline, LOCATION ("iTime"),
+                                self->shader_time_us / 1e6f);
+  cogl_pipeline_set_uniform_1f (pipeline, LOCATION ("iTimeDelta"),
+                                self->shader_delta_us / 1e6f);
+  cogl_pipeline_set_uniform_1f (pipeline, LOCATION ("iFrameRate"),
+                                self->shader_max_fps);
+  cogl_pipeline_set_uniform_1i (pipeline, LOCATION ("iFrame"),
+                                self->shader_frame);
+  cogl_pipeline_set_uniform_float (pipeline, LOCATION ("iDate"), 4, 1, date);
+  cogl_pipeline_set_uniform_float (pipeline, LOCATION ("iMouse"), 4, 1, mouse);
+#undef LOCATION
+}
+
+/* Renders the shader at render scale into a texture of the monitor's aspect;
+ * the background content scales it up. */
+static CoglTexture *
+get_shader_texture (MetaBackground        *self,
+                    MetaBackgroundMonitor *monitor,
+                    MtkRectangle          *geometry,
+                    float                  monitor_scale)
+{
+  MetaContext *context = meta_display_get_context (self->display);
+  MetaBackend *backend = meta_context_get_backend (context);
+  ClutterBackend *clutter_backend = meta_backend_get_clutter_backend (backend);
+  CoglContext *cogl_context = clutter_backend_get_cogl_context (clutter_backend);
+  g_autoptr (GError) error = NULL;
+  float device_scale;
+  int width, height;
+
+  device_scale = meta_backend_is_stage_views_scaled (backend) ? monitor_scale : 1.0f;
+  width = MAX (1, (int) (geometry->width * device_scale *
+                         self->shader_render_scale));
+  height = MAX (1, (int) (geometry->height * device_scale *
+                          self->shader_render_scale));
+
+  if (!monitor->dirty && monitor->texture &&
+      cogl_texture_get_width (monitor->texture) == width &&
+      cogl_texture_get_height (monitor->texture) == height)
+    return monitor->texture;
+
+  if (monitor->texture &&
+      (cogl_texture_get_width (monitor->texture) != width ||
+       cogl_texture_get_height (monitor->texture) != height))
+    {
+      g_clear_object (&monitor->fbo);
+      g_clear_object (&monitor->texture);
+    }
+
+  if (!monitor->texture)
+    {
+      monitor->texture = meta_create_texture (width, height, cogl_context,
+                                              COGL_TEXTURE_COMPONENTS_RGBA,
+                                              META_TEXTURE_FLAGS_NONE);
+      monitor->fbo = COGL_FRAMEBUFFER (cogl_offscreen_new_with_texture (monitor->texture));
+    }
+
+  if (!cogl_framebuffer_allocate (monitor->fbo, &error))
+    {
+      g_clear_object (&monitor->fbo);
+      g_clear_object (&monitor->texture);
+      return NULL;
+    }
+
+  set_shader_uniforms (self, self->shader_pipeline, width, height);
+  cogl_framebuffer_orthographic (monitor->fbo, 0, 0, width, height, -1.0f, 1.0f);
+  cogl_framebuffer_draw_textured_rectangle (monitor->fbo, self->shader_pipeline,
+                                            0, 0, width, height,
+                                            0.0f, 0.0f, 1.0f, 1.0f);
+  monitor->dirty = FALSE;
+
+  return monitor->texture;
+}
+
 static CoglTexture *
 get_live_texture (MetaBackground        *self,
                   MetaBackgroundMonitor *monitor,
@@ -859,6 +965,21 @@ meta_background_get_texture (MetaBackground       *self,
       if (wrap_mode)
         *wrap_mode = COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE;
       return monitor->texture;
+    }
+
+  if (self->shader_pipeline)
+    {
+      CoglTexture *texture;
+
+      texture = get_shader_texture (self, monitor, &geometry, monitor_scale);
+      if (texture)
+        {
+          if (texture_area)
+            set_texture_area_from_monitor_area (&geometry, texture_area);
+          if (wrap_mode)
+            *wrap_mode = COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE;
+          return texture;
+        }
     }
 
   if (self->window_actor)
@@ -1388,7 +1509,7 @@ meta_background_get_frame (MetaBackground *self,
 
   g_return_val_if_fail (META_IS_BACKGROUND (self), NULL);
 
-  if (!self->window_actor && !self->frozen)
+  if (!self->window_actor && !self->frozen && !self->shader_pipeline)
     return NULL;
 
   if (monitor_index < 0 || monitor_index >= self->n_monitors)
@@ -1423,4 +1544,223 @@ meta_background_get_frame (MetaBackground *self,
                                    0, 0, width, height);
 
   return g_steal_pointer (&copy);
+}
+
+#define SHADER_DECLARATIONS \
+  "uniform vec3 iResolution;\n" \
+  "uniform float iTime;\n" \
+  "uniform float iTimeDelta;\n" \
+  "uniform float iFrameRate;\n" \
+  "uniform int iFrame;\n" \
+  "uniform vec4 iDate;\n" \
+  "uniform vec4 iMouse;\n" \
+  "#line 1\n"
+
+/* Shadertoy's fragCoord: pixels, origin bottom left. The alpha of the
+ * result is forced to 1: a wallpaper is opaque. */
+#define SHADER_MAIN \
+  "vec4 shadertoy_color = vec4 (0.0, 0.0, 0.0, 1.0);\n" \
+  "mainImage (shadertoy_color,\n" \
+  "           vec2 (cogl_tex_coord0_in.x, 1.0 - cogl_tex_coord0_in.y) *\n" \
+  "           iResolution.xy);\n" \
+  "cogl_color_out = vec4 (clamp (shadertoy_color.rgb, 0.0, 1.0), 1.0);\n"
+
+static gboolean
+on_shader_tick (gpointer user_data)
+{
+  MetaBackground *self = META_BACKGROUND (user_data);
+  int64_t now_us = g_get_monotonic_time ();
+
+  self->shader_delta_us = now_us - self->shader_last_tick_us;
+  self->shader_time_us += self->shader_delta_us;
+  self->shader_last_tick_us = now_us;
+  self->shader_frame++;
+
+  queue_live_update (self);
+
+  return G_SOURCE_CONTINUE;
+}
+
+static void
+update_shader_timer (MetaBackground *self)
+{
+  g_clear_handle_id (&self->shader_timeout_id, g_source_remove);
+
+  if (!self->shader_pipeline || self->shader_paused)
+    return;
+
+  self->shader_last_tick_us = g_get_monotonic_time ();
+  self->shader_timeout_id = g_timeout_add (MAX (1, 1000 / self->shader_max_fps),
+                                           on_shader_tick, self);
+}
+
+/* Cogl compiles lazily and only warns about errors; find out whether the
+ * shader works by drawing one pixel of it, with its opaque result, over a
+ * transparent one. */
+static gboolean
+check_shader_pipeline (CoglContext   *cogl_context,
+                       CoglPipeline  *pipeline,
+                       GError       **error)
+{
+  g_autoptr (CoglTexture) texture = NULL;
+  g_autoptr (CoglOffscreen) offscreen = NULL;
+  g_autoptr (GError) local_error = NULL;
+  uint8_t pixel[4] = { 0, 0, 0, 0 };
+
+  texture = meta_create_texture (1, 1, cogl_context,
+                                 COGL_TEXTURE_COMPONENTS_RGBA,
+                                 META_TEXTURE_FLAGS_NONE);
+  offscreen = cogl_offscreen_new_with_texture (texture);
+  if (!cogl_framebuffer_allocate (COGL_FRAMEBUFFER (offscreen), &local_error))
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                   "Cannot test the shader: %s", local_error->message);
+      return FALSE;
+    }
+
+  cogl_framebuffer_orthographic (COGL_FRAMEBUFFER (offscreen),
+                                 0, 0, 1, 1, -1.0f, 1.0f);
+  cogl_framebuffer_clear4f (COGL_FRAMEBUFFER (offscreen),
+                            COGL_BUFFER_BIT_COLOR, 0.0f, 0.0f, 0.0f, 0.0f);
+  cogl_framebuffer_draw_textured_rectangle (COGL_FRAMEBUFFER (offscreen),
+                                            pipeline, 0, 0, 1, 1,
+                                            0.0f, 0.0f, 1.0f, 1.0f);
+  if (!cogl_framebuffer_read_pixels (COGL_FRAMEBUFFER (offscreen), 0, 0, 1, 1,
+                                     COGL_PIXEL_FORMAT_RGBA_8888_PRE, pixel) ||
+      pixel[3] != 255)
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "The shader does not compile or link (see the "
+                   "\"Shader compilation failed\" message for details)");
+      return FALSE;
+    }
+
+  return TRUE;
+}
+
+/**
+ * meta_background_set_shader:
+ * @self: a #MetaBackground
+ * @source: (nullable): GLSL code defining
+ *   `void mainImage (out vec4 fragColor, in vec2 fragCoord)`, or %NULL
+ * @error: return location for a #GError
+ *
+ * Makes the background a fragment shader, rendered for each monitor, using
+ * the single pass Shadertoy conventions: mainImage() gets the pixel
+ * coordinates (origin bottom left), and can use the uniforms iResolution,
+ * iTime, iTimeDelta, iFrameRate, iFrame, iDate and iMouse (always zero).
+ * Textures (iChannel0..3) are not available.
+ *
+ * The shader is checked right away; if it does not compile, it is not used,
+ * @error is set, and the background keeps showing its other content.
+ * The textures and colors set with the other setters remain the fallback.
+ *
+ * Returns: %TRUE if the shader is in use (or @source was %NULL)
+ */
+gboolean
+meta_background_set_shader (MetaBackground  *self,
+                            const char      *source,
+                            GError         **error)
+{
+  MetaContext *context;
+  MetaBackend *backend;
+  ClutterBackend *clutter_backend;
+  CoglContext *cogl_context;
+  g_autoptr (CoglPipeline) pipeline = NULL;
+  g_autoptr (CoglSnippet) globals = NULL;
+  g_autoptr (CoglSnippet) main_snippet = NULL;
+  g_autofree char *declarations = NULL;
+
+  g_return_val_if_fail (META_IS_BACKGROUND (self), FALSE);
+
+  if (!source)
+    {
+      if (!self->shader_pipeline)
+        return TRUE;
+
+      g_clear_handle_id (&self->shader_timeout_id, g_source_remove);
+      g_clear_object (&self->shader_pipeline);
+      mark_changed (self);
+      return TRUE;
+    }
+
+  context = meta_display_get_context (self->display);
+  backend = meta_context_get_backend (context);
+  clutter_backend = meta_backend_get_clutter_backend (backend);
+  cogl_context = clutter_backend_get_cogl_context (clutter_backend);
+
+  ensure_color_texture (self);
+
+  declarations = g_strconcat (SHADER_DECLARATIONS, source, "\n", NULL);
+  pipeline = cogl_pipeline_new (cogl_context);
+  cogl_pipeline_set_layer_texture (pipeline, 0, self->color_texture);
+  globals = cogl_snippet_new (COGL_SNIPPET_HOOK_FRAGMENT_GLOBALS,
+                              declarations, NULL);
+  cogl_pipeline_add_snippet (pipeline, globals);
+  main_snippet = cogl_snippet_new (COGL_SNIPPET_HOOK_FRAGMENT, NULL,
+                                   SHADER_MAIN);
+  cogl_pipeline_add_snippet (pipeline, main_snippet);
+
+  if (self->shader_max_fps <= 0)
+    self->shader_max_fps = 30;
+  if (self->shader_render_scale <= 0.0)
+    self->shader_render_scale = 1.0;
+
+  set_shader_uniforms (self, pipeline, 1, 1);
+  if (!check_shader_pipeline (cogl_context, pipeline, error))
+    return FALSE;
+
+  g_set_object (&self->shader_pipeline, pipeline);
+  self->shader_time_us = 0;
+  self->shader_frame = 0;
+  self->unanswered_since_us = 0;
+  set_occluded (self, FALSE);
+  mark_changed (self);
+  update_shader_timer (self);
+
+  return TRUE;
+}
+
+/**
+ * meta_background_set_shader_params:
+ * @self: a #MetaBackground
+ * @max_fps: the highest frame rate to render the shader at
+ * @render_scale: the fraction (0.1 to 1) of the monitor resolution to render
+ *   the shader at; it is scaled up to the monitor
+ */
+void
+meta_background_set_shader_params (MetaBackground *self,
+                                   int             max_fps,
+                                   double          render_scale)
+{
+  g_return_if_fail (META_IS_BACKGROUND (self));
+
+  self->shader_max_fps = CLAMP (max_fps, 1, 240);
+  self->shader_render_scale = CLAMP (render_scale, 0.1, 1.0);
+
+  if (self->shader_pipeline)
+    {
+      mark_changed (self);
+      update_shader_timer (self);
+    }
+}
+
+/**
+ * meta_background_set_shader_paused:
+ * @self: a #MetaBackground
+ * @paused: whether to stop animating the shader
+ *
+ * A paused shader keeps showing its last frame and costs nothing.
+ */
+void
+meta_background_set_shader_paused (MetaBackground *self,
+                                   gboolean        paused)
+{
+  g_return_if_fail (META_IS_BACKGROUND (self));
+
+  if (self->shader_paused == paused)
+    return;
+
+  self->shader_paused = paused;
+  update_shader_timer (self);
 }
