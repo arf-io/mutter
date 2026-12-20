@@ -74,6 +74,8 @@ struct _MetaWaylandClient
 
   char *window_tag;
 
+  gboolean background_surfaces;
+
   pid_t pid;
 };
 
@@ -383,4 +385,32 @@ pid_t
 meta_wayland_client_get_pid (MetaWaylandClient *client)
 {
   return client->pid;
+}
+
+/**
+ * meta_wayland_client_set_background_surfaces:
+ * @client: a #MetaWaylandClient
+ * @background_surfaces: whether windows of @client are background surfaces
+ *
+ * Makes every window that @client creates from now on a background surface
+ * (see meta_window_is_background_surface()): its content is meant to be shown
+ * as the desktop background (meta_background_set_window_source()); the window
+ * itself is hidden, never focused and in no window list. Only clients the
+ * compositor launched itself can be given this role, so call this right after
+ * meta_wayland_client_new_subprocess(), before returning to the main loop.
+ */
+void
+meta_wayland_client_set_background_surfaces (MetaWaylandClient *client,
+                                             gboolean           background_surfaces)
+{
+  g_return_if_fail (META_IS_WAYLAND_CLIENT (client));
+  g_return_if_fail (client->kind == META_WAYLAND_CLIENT_KIND_SUBPROCESS);
+
+  client->background_surfaces = background_surfaces;
+}
+
+gboolean
+meta_wayland_client_get_background_surfaces (MetaWaylandClient *client)
+{
+  return client->background_surfaces;
 }

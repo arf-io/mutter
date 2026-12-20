@@ -3966,6 +3966,10 @@ meta_window_activate_full (MetaWindow     *window,
       return;
     }
 
+  /* Background surfaces are never activated (no focus, no raise) */
+  if (window->background_surface)
+    return;
+
   meta_topic (META_DEBUG_FOCUS,
               "_NET_ACTIVE_WINDOW message sent for %s at time %u "
               "by client type %u.",
@@ -4419,9 +4423,11 @@ meta_window_move_resize_internal (MetaWindow          *window,
 
   constrained_rect = unconstrained_rect;
   temporary_rect = rect;
-  /* Do not constrain if it is tied to an ongoing window drag. */
+  /* Do not constrain if it is tied to an ongoing window drag. Background
+   * surfaces are sized and placed by the shell to cover a monitor exactly. */
   if ((flags & META_MOVE_RESIZE_CONSTRAIN) &&
       window->monitor &&
+      !window->background_surface &&
       !meta_window_is_tied_to_drag (window))
     {
       MtkRectangle old_rect;
@@ -5143,6 +5149,9 @@ meta_window_focus (MetaWindow  *window,
 
   /* This is a oneshot flag */
   window->restore_focus_on_map = FALSE;
+
+  if (window->background_surface)
+    return;
 
   meta_topic (META_DEBUG_FOCUS,
               "Setting input focus to window %s, input: %d focusable: %d",
@@ -6794,6 +6803,9 @@ meta_window_set_demands_attention (MetaWindow *window)
   if (window->wm_state_demands_attention)
     return;
 
+  if (window->background_surface)
+    return;
+
   if (!meta_window_located_on_workspace (window, workspace))
     {
       /* windows on other workspaces are necessarily obscured */
@@ -8215,7 +8227,14 @@ meta_window_calculate_bounds (MetaWindow *window,
   MetaLogicalMonitor *main_monitor;
 
   main_monitor = meta_window_get_main_logical_monitor (window);
-  if (main_monitor)
+  if (main_monitor && window->background_surface)
+    {
+      /* Background surfaces cover their whole monitor, panels included */
+      *bounds_width = main_monitor->rect.width;
+      *bounds_height = main_monitor->rect.height;
+      return TRUE;
+    }
+  else if (main_monitor)
     {
       MtkRectangle work_area;
 
@@ -9269,4 +9288,97 @@ meta_window_is_ready (MetaWindow *window)
   MetaWindowPrivate *priv = meta_window_get_instance_private (window);
 
   return priv->is_ready;
+}
+
+/**
+ * meta_window_set_background_surface:
+ * @window: A #MetaWindow
+ *
+ * Marks @window as a background surface: the window of a trusted helper
+ * process (see meta_wayland_client_set_background_surfaces()) whose content
+ * the compositor shows as the desktop background, e.g. through
+ * meta_background_set_window_source().
+ *
+ * A background surface never takes keyboard focus, is never activated,
+ * never demands attention, is on all workspaces, is hidden from every window
+ * list (task lists, alt-tab, the overview), is not constrained (the shell
+ * sizes it to its monitor), and is never put into the suspended state by
+ * mutter: the shell pauses the helper itself. Its own window actor is not
+ * shown unless it is made interactive, so it receives no input.
+ */
+void
+meta_window_set_background_surface (MetaWindow *window)
+{
+  g_return_if_fail (META_IS_WINDOW (window));
+
+  if (window->background_surface)
+    return;
+
+  window->background_surface = TRUE;
+  window->input = FALSE;
+  window->skip_from_window_list = TRUE;
+
+  meta_window_set_type (window, META_WINDOW_DESKTOP);
+  meta_window_recalc_features (window);
+
+  if (!window->override_redirect)
+    meta_window_stick (window);
+
+  meta_window_inhibit_suspend_state (window);
+}
+
+/**
+ * meta_window_is_background_surface:
+ * @window: A #MetaWindow
+ *
+ * Returns: %TRUE if @window is a background surface
+ */
+gboolean
+meta_window_is_background_surface (MetaWindow *window)
+{
+  g_return_val_if_fail (META_IS_WINDOW (window), FALSE);
+
+  return window->background_surface;
+}
+
+/**
+ * meta_window_set_background_surface_interactive:
+ * @window: A #MetaWindow that is a background surface
+ * @interactive: whether to show the window itself
+ *
+ * An interactive background surface shows its own window actor at the bottom
+ * of the window stack, so that it receives pointer input. It still never
+ * takes keyboard focus.
+ */
+void
+meta_window_set_background_surface_interactive (MetaWindow *window,
+                                                gboolean    interactive)
+{
+  MetaWindowActor *window_actor;
+
+  g_return_if_fail (META_IS_WINDOW (window));
+  g_return_if_fail (window->background_surface);
+
+  if (window->background_surface_interactive == !!interactive)
+    return;
+
+  window->background_surface_interactive = !!interactive;
+
+  window_actor = meta_window_actor_from_window (window);
+  if (window_actor)
+    meta_window_actor_sync_visibility (window_actor);
+}
+
+/**
+ * meta_window_is_background_surface_interactive:
+ * @window: A #MetaWindow
+ *
+ * Returns: %TRUE if @window is an interactive background surface
+ */
+gboolean
+meta_window_is_background_surface_interactive (MetaWindow *window)
+{
+  g_return_val_if_fail (META_IS_WINDOW (window), FALSE);
+
+  return window->background_surface && window->background_surface_interactive;
 }

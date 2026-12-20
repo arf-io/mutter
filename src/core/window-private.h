@@ -508,6 +508,12 @@ struct _MetaWindow
   guint skip_pager : 1;
   guint skip_from_window_list : 1;
 
+  /* Window of a trusted helper whose content is shown as the desktop
+   * background (see meta_window_set_background_surface()) */
+  guint background_surface : 1;
+  /* Background surface whose own actor is shown (interactive wallpaper) */
+  guint background_surface_interactive : 1;
+
   /* TRUE if client set these */
   guint wm_state_above : 1;
   guint wm_state_below : 1;
@@ -927,6 +933,8 @@ void meta_window_apply_config (MetaWindow           *window,
                                MetaWindowApplyFlags  flags);
 
 MetaGravity meta_window_get_gravity (MetaWindow *window);
+
+void meta_window_set_background_surface (MetaWindow *window);
 
 void meta_window_set_tag (MetaWindow *window,
                           const char *tag);

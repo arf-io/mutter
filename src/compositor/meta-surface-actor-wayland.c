@@ -87,6 +87,24 @@ calculate_effective_view_list (ClutterActor *actor)
   return views;
 }
 
+/* A (non-interactive) background surface has no visible actor of its own;
+ * its content is consumed by the background actors of its monitor. Pace it
+ * by the view showing the center of that monitor. */
+static gboolean
+is_background_surface_view_primary (MetaWindow       *window,
+                                    ClutterStageView *stage_view)
+{
+  MtkRectangle frame_rect;
+  MtkRectangle view_layout;
+
+  meta_window_get_frame_rect (window, &frame_rect);
+  clutter_stage_view_get_layout (stage_view, &view_layout);
+
+  return mtk_rectangle_contains_point (&view_layout,
+                                       frame_rect.x + frame_rect.width / 2,
+                                       frame_rect.y + frame_rect.height / 2);
+}
+
 gboolean
 meta_surface_actor_wayland_is_view_primary (MetaSurfaceActor *actor,
                                             ClutterStageView *stage_view)
@@ -102,7 +120,14 @@ meta_surface_actor_wayland_is_view_primary (MetaSurfaceActor *actor,
 
   window_actor = meta_window_actor_from_actor (CLUTTER_ACTOR (actor));
   if (window_actor)
-    is_streaming = meta_window_actor_is_streaming (window_actor);
+    {
+      MetaWindow *window = meta_window_actor_get_meta_window (window_actor);
+
+      if (window && !meta_window_actor_should_display (window_actor))
+        return is_background_surface_view_primary (window, stage_view);
+
+      is_streaming = meta_window_actor_is_streaming (window_actor);
+    }
   has_mapped_clones = clutter_actor_has_mapped_clones (CLUTTER_ACTOR (actor));
 
   l = clutter_actor_peek_stage_views (CLUTTER_ACTOR (actor));

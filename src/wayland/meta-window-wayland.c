@@ -1346,6 +1346,10 @@ meta_window_wayland_new (MetaDisplay        *display,
   set_geometry_scale_for_window (wl_window, wl_window->geometry_scale);
   meta_window_wayland_maybe_apply_custom_tag (window);
 
+  if (wl_window->client &&
+      meta_wayland_client_get_background_surfaces (wl_window->client))
+    meta_window_set_background_surface (window);
+
   return window;
 }
 
