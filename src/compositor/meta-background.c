@@ -26,8 +26,11 @@
 #include "backends/meta-backend-private.h"
 #include "clutter/clutter-color-state.h"
 #include "compositor/cogl-utils.h"
+#include "meta/meta-multi-texture.h"
 #include "meta/compositor.h"
 #include "meta/display.h"
+#include "meta/meta-shaped-texture.h"
+#include "meta/meta-window-actor.h"
 #include "meta/meta-background.h"
 #include "meta/meta-monitor-manager.h"
 #include "meta/util.h"
@@ -72,11 +75,31 @@ struct _MetaBackground
   float blend_factor;
 
   guint wallpaper_allocation_failed : 1;
+
+  /* Live source: the content of a background surface window, drawn over the
+   * still textures above, which remain the fallback. */
+  MetaWindowActor *window_actor;
+  GDesktopBackgroundStyle window_style;
+
+  /* Occlusion tracking for live sources: TRUE when we invalidated but no
+   * consumer painted any part of this background for OCCLUSION_TIMEOUT_US */
+  gboolean occluded;
+  int64_t unanswered_since_us;
+  guint occlusion_timeout_id;
+
+  /* The window source went away (e.g. the helper crashed): keep showing its
+   * last frame, until anything else changes */
+  gboolean frozen;
 };
+
+/* How long invalidations may go unpainted before a live background counts as
+ * fully occluded (covered, hidden, or on an inactive view). */
+#define OCCLUSION_TIMEOUT_US (300 * 1000)
 
 enum
 {
   PROP_META_DISPLAY = 1,
+  PROP_OCCLUDED,
   N_PROPS,
 };
 
@@ -178,6 +201,9 @@ meta_background_get_property (GObject      *object,
     case PROP_META_DISPLAY:
       g_value_set_object (value, self->display);
       break;
+    case PROP_OCCLUDED:
+      g_value_set_boolean (value, self->occluded);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -187,6 +213,9 @@ meta_background_get_property (GObject      *object,
 static gboolean
 need_prerender (MetaBackground *self)
 {
+  if (self->window_actor || self->frozen)
+    return TRUE;
+
   if (self->texture1 == NULL && self->texture2 == NULL)
     return FALSE;
 
@@ -201,6 +230,8 @@ mark_changed (MetaBackground *self)
 {
   int i;
 
+  self->frozen = FALSE;
+
   if (!need_prerender (self))
     free_fbos (self);
 
@@ -210,10 +241,14 @@ mark_changed (MetaBackground *self)
   g_signal_emit (self, signals[CHANGED], 0);
 }
 
+static void clear_window_source (MetaBackground *self);
+
 static void
 meta_background_dispose (GObject *object)
 {
   MetaBackground *self = META_BACKGROUND (object);
+
+  clear_window_source (self);
 
   free_color_texture (self);
   free_wallpaper_texture (self);
@@ -266,6 +301,21 @@ meta_background_class_init (MetaBackgroundClass *klass)
                          META_TYPE_DISPLAY,
                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_NAME);
 
+  /**
+   * MetaBackground:occluded:
+   *
+   * Whether an animated (live) background is currently not shown anywhere:
+   * it was invalidated but no background actor painted any part of it for a
+   * while, because it is covered by opaque windows, hidden, or the screen is
+   * not being updated. Becomes %FALSE again as soon as any part of it is
+   * painted. Always %FALSE for still backgrounds.
+   */
+  props[PROP_OCCLUDED] =
+    g_param_spec_boolean ("occluded", NULL, NULL,
+                          FALSE,
+                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS |
+                          G_PARAM_EXPLICIT_NOTIFY);
+
   g_object_class_install_properties (object_class, N_PROPS, props);
 }
 
@@ -285,11 +335,12 @@ set_texture_area_from_monitor_area (MtkRectangle *monitor_area,
 }
 
 static void
-get_texture_area (MetaBackground *self,
-                  MtkRectangle   *monitor_rect,
-                  float           monitor_scale,
-                  CoglTexture    *texture,
-                  MtkRectangle   *texture_area)
+get_texture_area (MetaBackground          *self,
+                  GDesktopBackgroundStyle  style,
+                  MtkRectangle            *monitor_rect,
+                  float                    monitor_scale,
+                  CoglTexture             *texture,
+                  MtkRectangle            *texture_area)
 {
   MtkRectangle image_area;
   int screen_width, screen_height;
@@ -299,7 +350,7 @@ get_texture_area (MetaBackground *self,
   texture_width = cogl_texture_get_width (texture);
   texture_height = cogl_texture_get_height (texture);
 
-  switch (self->style)
+  switch (style)
     {
     case G_DESKTOP_BACKGROUND_STYLE_STRETCHED:
     default:
@@ -346,9 +397,9 @@ get_texture_area (MetaBackground *self,
       monitor_x_scale = monitor_rect->width / texture_width;
       monitor_y_scale = monitor_rect->height / texture_height;
 
-      if ((self->style == G_DESKTOP_BACKGROUND_STYLE_SCALED &&
+      if ((style == G_DESKTOP_BACKGROUND_STYLE_SCALED &&
            (monitor_x_scale < monitor_y_scale)) ||
-          (self->style == G_DESKTOP_BACKGROUND_STYLE_ZOOM &&
+          (style == G_DESKTOP_BACKGROUND_STYLE_ZOOM &&
            (monitor_x_scale > monitor_y_scale)))
         {
           /* Fill image to exactly fit actor horizontally */
@@ -395,19 +446,21 @@ get_texture_area (MetaBackground *self,
 }
 
 static gboolean
-draw_texture (MetaBackground  *self,
-              CoglFramebuffer *framebuffer,
-              CoglPipeline    *pipeline,
-              CoglTexture     *texture,
-              MtkRectangle    *monitor_area,
-              float            monitor_scale)
+draw_texture (MetaBackground          *self,
+              GDesktopBackgroundStyle  style,
+              CoglFramebuffer         *framebuffer,
+              CoglPipeline            *pipeline,
+              CoglTexture             *texture,
+              MtkRectangle            *monitor_area,
+              float                    monitor_scale)
 {
   MtkRectangle texture_area;
   gboolean bare_region_visible;
 
-  get_texture_area (self, monitor_area, monitor_scale, texture, &texture_area);
+  get_texture_area (self, style, monitor_area, monitor_scale, texture,
+                    &texture_area);
 
-  switch (self->style)
+  switch (style)
     {
     case G_DESKTOP_BACKGROUND_STYLE_STRETCHED:
     case G_DESKTOP_BACKGROUND_STYLE_WALLPAPER:
@@ -655,6 +708,123 @@ get_best_mipmap_level (CoglTexture *texture,
   return MAX (0, halves - 1);
 }
 
+static CoglTexture *
+get_window_texture (MetaBackground *self)
+{
+  MetaShapedTexture *stex;
+  MetaMultiTexture *multi_texture;
+
+  stex = meta_window_actor_get_texture (self->window_actor);
+  if (!stex)
+    return NULL;
+
+  multi_texture = meta_shaped_texture_get_texture (stex);
+  if (!multi_texture || !meta_multi_texture_is_simple (multi_texture))
+    return NULL;
+
+  return meta_multi_texture_get_plane (multi_texture, 0);
+}
+
+/* The live (window) source for one monitor, copied into a monitor-sized
+ * texture of our own, laid out with the window style over the background
+ * color. The copy is needed even when the window matches the monitor pixel
+ * for pixel: consumers that scale the background down (overview, workspace
+ * thumbnails) sample it with mipmaps, which client (dmabuf) buffers can't
+ * have, and it decouples us from the client's buffer release. */
+static CoglTexture *
+get_live_texture (MetaBackground        *self,
+                  MetaBackgroundMonitor *monitor,
+                  CoglTexture           *window_texture,
+                  MtkRectangle          *geometry,
+                  float                  monitor_scale)
+{
+  MetaContext *context = meta_display_get_context (self->display);
+  MetaBackend *backend = meta_context_get_backend (context);
+  CoglContext *cogl_context = cogl_texture_get_context (window_texture);
+  GDesktopBackgroundStyle style = self->window_style;
+  MtkRectangle monitor_area = *geometry;
+  int texture_width, texture_height;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (CoglPipeline) pipeline = NULL;
+
+  if (meta_backend_is_stage_views_scaled (backend))
+    {
+      texture_width = (int) (geometry->width * monitor_scale);
+      texture_height = (int) (geometry->height * monitor_scale);
+    }
+  else
+    {
+      texture_width = geometry->width;
+      texture_height = geometry->height;
+    }
+
+  if (!monitor->dirty && monitor->texture)
+    return monitor->texture;
+
+  if (monitor->texture &&
+      (cogl_texture_get_width (monitor->texture) != texture_width ||
+       cogl_texture_get_height (monitor->texture) != texture_height))
+    {
+      g_clear_object (&monitor->fbo);
+      g_clear_object (&monitor->texture);
+    }
+
+  if (!monitor->texture)
+    {
+      monitor->texture = meta_create_texture (texture_width, texture_height,
+                                              cogl_context,
+                                              COGL_TEXTURE_COMPONENTS_RGBA,
+                                              META_TEXTURE_FLAGS_NONE);
+      monitor->fbo = COGL_FRAMEBUFFER (cogl_offscreen_new_with_texture (monitor->texture));
+    }
+
+  if (!cogl_framebuffer_allocate (monitor->fbo, &error))
+    {
+      g_clear_object (&monitor->fbo);
+      g_clear_object (&monitor->texture);
+      return NULL;
+    }
+
+  if (style != G_DESKTOP_BACKGROUND_STYLE_WALLPAPER)
+    {
+      monitor_area.x = (int) (monitor_area.x * monitor_scale);
+      monitor_area.y = (int) (monitor_area.y * monitor_scale);
+      monitor_area.width = texture_width;
+      monitor_area.height = texture_height;
+    }
+
+  cogl_framebuffer_orthographic (monitor->fbo, 0, 0,
+                                 monitor_area.width, monitor_area.height,
+                                 -1.0f, 1.0f);
+  cogl_framebuffer_clear4f (monitor->fbo, COGL_BUFFER_BIT_COLOR,
+                            0.0, 0.0, 0.0, 0.0);
+
+  pipeline = create_pipeline (cogl_context, PIPELINE_REPLACE);
+  cogl_pipeline_set_layer_texture (pipeline, 0, window_texture);
+  cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (style));
+  /* Client buffers have no mipmaps */
+  cogl_pipeline_set_layer_filters (pipeline, 0,
+                                   COGL_PIPELINE_FILTER_LINEAR,
+                                   COGL_PIPELINE_FILTER_LINEAR);
+
+  if (draw_texture (self, style, monitor->fbo, pipeline, window_texture,
+                    &monitor_area, monitor_scale))
+    {
+      g_autoptr (CoglPipeline) color_pipeline = NULL;
+
+      ensure_color_texture (self);
+      color_pipeline = create_pipeline (cogl_context, PIPELINE_OVER_REVERSE);
+      cogl_pipeline_set_layer_texture (color_pipeline, 0, self->color_texture);
+      cogl_framebuffer_draw_rectangle (monitor->fbo, color_pipeline,
+                                       0, 0,
+                                       monitor_area.width, monitor_area.height);
+    }
+
+  monitor->dirty = FALSE;
+
+  return monitor->texture;
+}
+
 CoglTexture *
 meta_background_get_texture (MetaBackground       *self,
                              int                   monitor_index,
@@ -682,6 +852,36 @@ meta_background_get_texture (MetaBackground       *self,
   monitor_area.width = geometry.width;
   monitor_area.height = geometry.height;
 
+  if (self->frozen && !monitor->dirty && monitor->texture)
+    {
+      if (texture_area)
+        set_texture_area_from_monitor_area (&geometry, texture_area);
+      if (wrap_mode)
+        *wrap_mode = COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE;
+      return monitor->texture;
+    }
+
+  if (self->window_actor)
+    {
+      CoglTexture *window_texture = get_window_texture (self);
+
+      if (window_texture)
+        {
+          CoglTexture *texture;
+
+          texture = get_live_texture (self, monitor, window_texture,
+                                      &geometry, monitor_scale);
+          if (texture)
+            {
+              if (texture_area)
+                set_texture_area_from_monitor_area (&geometry, texture_area);
+              if (wrap_mode)
+                *wrap_mode = COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE;
+              return texture;
+            }
+        }
+    }
+
   if (self->texture1 == NULL && self->texture2 == NULL)
     {
       ensure_color_texture (self);
@@ -697,7 +897,7 @@ meta_background_get_texture (MetaBackground       *self,
       ensure_wallpaper_texture (self, self->texture1))
     {
       if (texture_area)
-        get_texture_area (self, &monitor_area, monitor_scale,
+        get_texture_area (self, self->style, &monitor_area, monitor_scale,
                           self->wallpaper_texture, texture_area);
       if (wrap_mode)
         *wrap_mode = COGL_PIPELINE_WRAP_MODE_REPEAT;
@@ -778,7 +978,7 @@ meta_background_get_texture (MetaBackground       *self,
           cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
           cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
 
-          bare_region_visible = draw_texture (self,
+          bare_region_visible = draw_texture (self, self->style,
                                               monitor->fbo, pipeline,
                                               self->texture2, &monitor_area,
                                               monitor_scale);
@@ -810,7 +1010,7 @@ meta_background_get_texture (MetaBackground       *self,
           cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
           cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
 
-          bare_region_visible |= draw_texture (self,
+          bare_region_visible |= draw_texture (self, self->style,
                                                monitor->fbo, pipeline,
                                                self->texture1, &monitor_area,
                                                monitor_scale);
@@ -952,4 +1152,275 @@ meta_background_get_color_state (MetaBackground *self)
   g_return_val_if_fail (META_IS_BACKGROUND (self), NULL);
 
   return self->color_state;
+}
+
+static void
+set_occluded (MetaBackground *self,
+              gboolean        occluded)
+{
+  if (self->occluded == occluded)
+    return;
+
+  self->occluded = occluded;
+  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_OCCLUDED]);
+}
+
+static void
+mark_monitors_dirty (MetaBackground *self)
+{
+  int i;
+
+  for (i = 0; i < self->n_monitors; i++)
+    self->monitors[i].dirty = TRUE;
+}
+
+static gboolean
+on_occlusion_timeout (gpointer user_data)
+{
+  MetaBackground *self = META_BACKGROUND (user_data);
+  int64_t now_us = g_get_monotonic_time ();
+
+  self->occlusion_timeout_id = 0;
+
+  if (self->unanswered_since_us == 0)
+    return G_SOURCE_REMOVE;
+
+  if (now_us - self->unanswered_since_us >= OCCLUSION_TIMEOUT_US)
+    {
+      set_occluded (self, TRUE);
+    }
+  else
+    {
+      int64_t remaining_us;
+
+      remaining_us = OCCLUSION_TIMEOUT_US - (now_us - self->unanswered_since_us);
+      self->occlusion_timeout_id =
+        g_timeout_add (MAX (1, (guint) (remaining_us / 1000)),
+                       on_occlusion_timeout, self);
+    }
+
+  return G_SOURCE_REMOVE;
+}
+
+/* A live source has new content. Repaint, unless nobody painted this
+ * background for a while after it was invalidated: then it counts as
+ * occluded, and we only remember that the content is stale, so that an
+ * occluded background causes no repaints. A timer, not the next update,
+ * decides, because a background surface whose updates are not painted also
+ * gets no frame callbacks, so it may well not update again. */
+static void
+queue_live_update (MetaBackground *self)
+{
+  if (self->occluded)
+    {
+      mark_monitors_dirty (self);
+      return;
+    }
+
+  if (self->unanswered_since_us == 0)
+    {
+      self->unanswered_since_us = g_get_monotonic_time ();
+      if (!self->occlusion_timeout_id)
+        {
+          self->occlusion_timeout_id =
+            g_timeout_add (OCCLUSION_TIMEOUT_US / 1000,
+                           on_occlusion_timeout, self);
+        }
+    }
+
+  mark_changed (self);
+}
+
+static gboolean
+emit_changed_idle (gpointer user_data)
+{
+  MetaBackground *self = META_BACKGROUND (user_data);
+
+  mark_changed (self);
+
+  return G_SOURCE_REMOVE;
+}
+
+/*
+ * meta_background_painted:
+ *
+ * Called by a #MetaBackgroundContent whenever it paints a non-empty part of
+ * this background.
+ */
+void
+meta_background_painted (MetaBackground *self)
+{
+  self->unanswered_since_us = 0;
+
+  if (self->occluded)
+    {
+      set_occluded (self, FALSE);
+      /* Pick up the content that changed while occluded, outside the paint */
+      g_idle_add_full (G_PRIORITY_DEFAULT, emit_changed_idle,
+                       g_object_ref (self), g_object_unref);
+    }
+}
+
+static void
+on_window_actor_damaged (MetaWindowActor *window_actor,
+                         MetaBackground  *self)
+{
+  queue_live_update (self);
+}
+
+static void
+clear_window_source (MetaBackground *self)
+{
+  g_clear_handle_id (&self->occlusion_timeout_id, g_source_remove);
+
+  if (!self->window_actor)
+    return;
+
+  g_signal_handlers_disconnect_by_data (self->window_actor, self);
+  g_clear_weak_pointer (&self->window_actor);
+}
+
+static void
+on_window_actor_destroy (MetaWindowActor *window_actor,
+                         MetaBackground  *self)
+{
+  int i;
+
+  clear_window_source (self);
+  self->unanswered_since_us = 0;
+  set_occluded (self, FALSE);
+
+  /* Keep the last frame where we have an up to date one */
+  for (i = 0; i < self->n_monitors; i++)
+    {
+      if (self->monitors[i].dirty || !self->monitors[i].texture)
+        {
+          mark_changed (self);
+          return;
+        }
+    }
+
+  self->frozen = self->n_monitors > 0;
+}
+
+/**
+ * meta_background_set_window_source:
+ * @self: a #MetaBackground
+ * @window_actor: (nullable): the actor of a background surface window
+ * @style: how to lay out the window content on the monitor
+ *
+ * Shows the content of a window, typically a background surface of a trusted
+ * helper (meta_window_is_background_surface()), as this background, following
+ * every update of it. The textures and colors set with the other setters
+ * remain the fallback: they are shown while the window has no usable buffer.
+ * When the window goes away (for instance, its client crashed), its last frame
+ * stays until the background changes in any other way (including monitor
+ * changes), then the fallback is shown.
+ *
+ * Updates of an occluded live background are not painted, see
+ * #MetaBackground:occluded.
+ */
+void
+meta_background_set_window_source (MetaBackground          *self,
+                                   MetaWindowActor         *window_actor,
+                                   GDesktopBackgroundStyle  style)
+{
+  g_return_if_fail (META_IS_BACKGROUND (self));
+  g_return_if_fail (!window_actor || META_IS_WINDOW_ACTOR (window_actor));
+
+  if (self->window_actor == window_actor && self->window_style == style)
+    return;
+
+  clear_window_source (self);
+
+  if (window_actor)
+    {
+      g_set_weak_pointer (&self->window_actor, window_actor);
+      g_signal_connect (window_actor, "damaged",
+                        G_CALLBACK (on_window_actor_damaged), self);
+      g_signal_connect (window_actor, "destroy",
+                        G_CALLBACK (on_window_actor_destroy), self);
+    }
+
+  self->window_style = style;
+  self->unanswered_since_us = 0;
+  set_occluded (self, FALSE);
+  mark_changed (self);
+}
+
+/**
+ * meta_background_get_occluded:
+ * @self: a #MetaBackground
+ *
+ * Returns: the value of #MetaBackground:occluded
+ */
+gboolean
+meta_background_get_occluded (MetaBackground *self)
+{
+  g_return_val_if_fail (META_IS_BACKGROUND (self), FALSE);
+
+  return self->occluded;
+}
+
+/**
+ * meta_background_get_frame:
+ * @self: a #MetaBackground
+ * @monitor_index: a monitor index
+ *
+ * Copies the frame a live background (see meta_background_set_window_source())
+ * currently shows on a monitor, laid out for that monitor, for instance to show
+ * a still of it on the lock screen. Its color state is the one of @self.
+ *
+ * Returns: (transfer full) (nullable): a monitor-sized texture, or %NULL if
+ *   @self is not a live background or has no frame for that monitor.
+ */
+CoglTexture *
+meta_background_get_frame (MetaBackground *self,
+                           int             monitor_index)
+{
+  CoglTexture *texture;
+  CoglContext *cogl_context;
+  g_autoptr (CoglTexture) copy = NULL;
+  g_autoptr (CoglOffscreen) offscreen = NULL;
+  g_autoptr (CoglPipeline) pipeline = NULL;
+  g_autoptr (GError) error = NULL;
+  int width, height;
+
+  g_return_val_if_fail (META_IS_BACKGROUND (self), NULL);
+
+  if (!self->window_actor && !self->frozen)
+    return NULL;
+
+  if (monitor_index < 0 || monitor_index >= self->n_monitors)
+    return NULL;
+
+  texture = meta_background_get_texture (self, monitor_index, NULL, NULL);
+  if (!texture || texture != self->monitors[monitor_index].texture)
+    return NULL;
+
+  cogl_context = cogl_texture_get_context (texture);
+  width = cogl_texture_get_width (texture);
+  height = cogl_texture_get_height (texture);
+
+  copy = meta_create_texture (width, height, cogl_context,
+                              COGL_TEXTURE_COMPONENTS_RGBA,
+                              META_TEXTURE_FLAGS_NONE);
+  offscreen = cogl_offscreen_new_with_texture (copy);
+  if (!cogl_framebuffer_allocate (COGL_FRAMEBUFFER (offscreen), &error))
+    {
+      g_warning ("Failed to copy background frame: %s", error->message);
+      return NULL;
+    }
+
+  cogl_framebuffer_orthographic (COGL_FRAMEBUFFER (offscreen),
+                                 0, 0, width, height, -1.0f, 1.0f);
+  pipeline = create_pipeline (cogl_context, PIPELINE_REPLACE);
+  cogl_pipeline_set_layer_texture (pipeline, 0, texture);
+  cogl_pipeline_set_layer_filters (pipeline, 0,
+                                   COGL_PIPELINE_FILTER_NEAREST,
+                                   COGL_PIPELINE_FILTER_NEAREST);
+  cogl_framebuffer_draw_rectangle (COGL_FRAMEBUFFER (offscreen), pipeline,
+                                   0, 0, width, height);
+
+  return g_steal_pointer (&copy);
 }

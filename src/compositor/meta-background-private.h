@@ -11,3 +11,5 @@ CoglTexture * meta_background_get_texture (MetaBackground         *self,
                                            CoglPipelineWrapMode   *wrap_mode);
 
 ClutterColorState * meta_background_get_color_state (MetaBackground *self);
+
+void meta_background_painted (MetaBackground *self);
