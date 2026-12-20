@@ -1110,6 +1110,11 @@ meta_window_actor_show (MetaWindowActor   *self,
 
   priv->visible = TRUE;
 
+  /* The content of a background surface is shown by the background actors,
+   * not by its own window actor (unless it is interactive). */
+  if (!meta_window_actor_should_display (self))
+    return;
+
   switch (effect)
     {
     case META_COMP_EFFECT_CREATE:
@@ -1193,15 +1198,33 @@ meta_window_actor_size_change (MetaWindowActor *self,
     priv->size_change_in_progress--;
 }
 
+gboolean
+meta_window_actor_should_display (MetaWindowActor *self)
+{
+  MetaWindowActorPrivate *priv =
+    meta_window_actor_get_instance_private (self);
+  MetaWindow *window = priv->window;
+
+  if (window &&
+      meta_window_is_background_surface (window) &&
+      !meta_window_is_background_surface_interactive (window))
+    return FALSE;
+
+  return TRUE;
+}
+
 void
 meta_window_actor_sync_visibility (MetaWindowActor *self)
 {
   MetaWindowActorPrivate *priv =
     meta_window_actor_get_instance_private (self);
+  gboolean visible;
 
-  if (clutter_actor_is_visible (CLUTTER_ACTOR (self)) != priv->visible)
+  visible = priv->visible && meta_window_actor_should_display (self);
+
+  if (clutter_actor_is_visible (CLUTTER_ACTOR (self)) != visible)
     {
-      if (priv->visible)
+      if (visible)
         clutter_actor_show (CLUTTER_ACTOR (self));
       else
         clutter_actor_hide (CLUTTER_ACTOR (self));

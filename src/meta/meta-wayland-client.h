@@ -46,5 +46,9 @@ gboolean meta_wayland_client_owns_window (MetaWaylandClient *client,
 META_EXPORT
 pid_t meta_wayland_client_get_pid (MetaWaylandClient *client);
 
+META_EXPORT
+void meta_wayland_client_set_background_surfaces (MetaWaylandClient *client,
+                                                  gboolean           background_surfaces);
+
 G_END_DECLS
 

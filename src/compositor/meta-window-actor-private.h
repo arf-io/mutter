@@ -93,6 +93,8 @@ void meta_window_actor_assign_surface_actor (MetaWindowActor  *self,
 META_EXPORT_TEST
 MetaWindowActor *meta_window_actor_from_window (MetaWindow *window);
 
+gboolean meta_window_actor_should_display (MetaWindowActor *self);
+
 META_EXPORT_TEST
 MetaWindowActor *meta_window_actor_from_actor (ClutterActor *actor);
 

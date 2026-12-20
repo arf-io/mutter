@@ -436,6 +436,16 @@ META_EXPORT
 void meta_window_show_in_window_list (MetaWindow *window);
 
 META_EXPORT
+gboolean meta_window_is_background_surface (MetaWindow *window);
+
+META_EXPORT
+void meta_window_set_background_surface_interactive (MetaWindow *window,
+                                                     gboolean    interactive);
+
+META_EXPORT
+gboolean meta_window_is_background_surface_interactive (MetaWindow *window);
+
+META_EXPORT
 MetaMaximizeFlags meta_window_get_maximize_flags (MetaWindow *window);
 
 META_EXPORT
