@@ -76,6 +76,9 @@ CoglTexture * meta_background_get_frame (MetaBackground *self,
                                          int             monitor_index);
 
 META_EXPORT
+ClutterColorState * meta_background_get_color_state (MetaBackground *self);
+
+META_EXPORT
 gboolean meta_background_set_shader (MetaBackground  *self,
                                      const char      *source,
                                      GError         **error);

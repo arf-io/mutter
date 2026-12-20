@@ -1267,6 +1267,13 @@ meta_background_set_blend_textures (MetaBackground          *self,
   mark_changed (self);
 }
 
+/**
+ * meta_background_get_color_state:
+ * @self: a #MetaBackground
+ *
+ * Returns: (transfer none): the color state of the background's content,
+ *   e.g. of the frames meta_background_get_frame() returns
+ */
 ClutterColorState *
 meta_background_get_color_state (MetaBackground *self)
 {
