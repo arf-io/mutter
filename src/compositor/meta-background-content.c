@@ -759,6 +759,9 @@ meta_background_content_paint_content (ClutterContent      *content,
   if (mtk_region_is_empty (region))
     return;
 
+  if (self->background)
+    meta_background_painted (self->background);
+
   setup_pipeline (self, actor, paint_context, &rect_within_actor);
   set_glsl_parameters (self, &rect_within_actor);
 
