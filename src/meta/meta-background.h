@@ -24,6 +24,7 @@
 
 #include "clutter/clutter.h"
 #include "meta/display.h"
+#include "meta/meta-window-actor.h"
 
 /**
  * MetaBackground:
@@ -61,6 +62,18 @@ void meta_background_set_texture (MetaBackground          *self,
                                   CoglTexture             *texture,
                                   GDesktopBackgroundStyle  style,
                                   ClutterColorState       *color_state);
+
+META_EXPORT
+void meta_background_set_window_source (MetaBackground          *self,
+                                        MetaWindowActor         *window_actor,
+                                        GDesktopBackgroundStyle  style);
+
+META_EXPORT
+gboolean meta_background_get_occluded (MetaBackground *self);
+
+META_EXPORT
+CoglTexture * meta_background_get_frame (MetaBackground *self,
+                                         int             monitor_index);
 
 META_EXPORT
 void meta_background_set_blend_textures (MetaBackground          *self,
