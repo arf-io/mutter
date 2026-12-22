@@ -1,0 +1,83 @@
+# Mirrors upstream into this fork: the branches main and gnome-<number> become
+# upstream/main and upstream/gnome-<number> here, and every upstream tag is
+# copied. Nothing else is touched: no merge, no change to our own branches.
+# See .github/README.md.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mirror:
+    name: Mirror upstream branches and tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      # Upstream names its stable branches gnome-<number>. Mirrored: main and
+      # every stable branch from this series on.
+      OLDEST_SERIES: '51'
+    steps:
+      - name: Mirror
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q mirror
+          cd mirror
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          origin="https://github.com/${GITHUB_REPOSITORY}.git"
+          # gitlab.gnome.org is the authority; the GNOME organisation on GitHub
+          # is itself only a mirror of it.
+          upstream="https://gitlab.gnome.org/GNOME/${GITHUB_REPOSITORY#*/}.git"
+
+          heads=$(git ls-remote --heads "$upstream" main 'gnome-*')
+          branches=()
+          while read -r _ ref; do
+            if [ "$ref" = refs/heads/main ]; then
+              branches+=(main)
+            elif [[ $ref =~ ^refs/heads/(gnome-([0-9]+))$ ]] &&
+                 [ "${BASH_REMATCH[2]}" -ge "$OLDEST_SERIES" ]; then
+              branches+=("${BASH_REMATCH[1]}")
+            fi
+          done <<< "$heads"
+          if [ "${#branches[@]}" -eq 0 ]; then
+            echo "::error::Upstream lists none of the branches to mirror."
+            exit 1
+          fi
+
+          fetch=() push=()
+          for branch in "${branches[@]}"; do
+            fetch+=("+refs/heads/$branch:refs/remotes/gnome/$branch")
+            push+=("refs/remotes/gnome/$branch:refs/heads/upstream/$branch")
+          done
+          git fetch -q --no-tags "$upstream" "${fetch[@]}"
+          git fetch -q --no-tags "$upstream" 'refs/tags/*:refs/tags/*'
+
+          # Never forced: if upstream rewrote a branch or moved a tag, this
+          # fails and a person has to look.
+          git -c http.extraheader="$auth" push "$origin" "${push[@]}"
+          git -c http.extraheader="$auth" push "$origin" 'refs/tags/*:refs/tags/*'
+
+          {
+            echo "### Upstream mirror"
+            echo
+            for branch in "${branches[@]}"; do
+              echo "- \`upstream/$branch\` is at \`$(git rev-parse "refs/remotes/gnome/$branch")\`"
+            done
+            echo "- $(git tag --list | wc -l) tags"
+          } >> "$GITHUB_STEP_SUMMARY"
