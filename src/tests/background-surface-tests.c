@@ -192,6 +192,23 @@ test_frame_callbacks (void)
     }
 }
 
+/* A window that is fullscreen before it is first shown must not trip over the
+ * stack while the desktop holds a background surface */
+static void
+test_fullscreen_beside (void)
+{
+  static const char * const args[] = { "--fullscreen", "ff00ff00", NULL };
+  g_autoptr (BackgroundTestClient) background = NULL;
+  g_autoptr (BackgroundTestClient) client = NULL;
+
+  background = background_test_client_new (test_context, TRUE, red);
+  client = background_test_client_new (test_context, FALSE, args);
+
+  g_assert_true (meta_window_is_fullscreen (client->window));
+  g_assert_cmpint (meta_window_get_layer (client->window), >,
+                   meta_window_get_layer (background->window));
+}
+
 static void
 on_before_tests (void)
 {
@@ -219,6 +236,8 @@ init_tests (void)
                    test_not_constrained);
   g_test_add_func ("/background-surface/frame-callbacks",
                    test_frame_callbacks);
+  g_test_add_func ("/background-surface/fullscreen-beside",
+                   test_fullscreen_beside);
 }
 
 int
