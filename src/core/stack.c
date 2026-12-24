@@ -272,6 +272,11 @@ meta_stack_raise (MetaStack  *stack,
   int max_stack_position = window->stack_position;
   MetaWorkspace *workspace;
 
+  /* Not stacked yet, e.g. made fullscreen before being shown; it is added on
+   * top of its layer. */
+  if (window->stack_position < 0)
+    return;
+
   meta_stack_ensure_sorted (stack);
 
   workspace = meta_window_get_workspace (window);
