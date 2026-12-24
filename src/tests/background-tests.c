@@ -318,6 +318,34 @@ test_shader_paused (void)
   background_test_wait_for (read_frame_pixel (background, 200, 200) != first);
 }
 
+/* Stopping a shader leaves a still background, which is never occluded */
+static void
+test_shader_stopped_occlusion (void)
+{
+  g_autoptr (MetaBackground) background = create_background ();
+  g_autoptr (MetaBackground) pending_background = create_background ();
+  g_autoptr (GError) error = NULL;
+
+  /* Occluded when the shader is stopped */
+  meta_background_set_shader (background,
+                              SOLID_SHADER ("vec4 (1.0, 0.0, 0.0, 1.0)"),
+                              &error);
+  g_assert_no_error (error);
+  background_test_wait_for (meta_background_get_occluded (background));
+  meta_background_set_shader (background, NULL, &error);
+  g_assert_false (meta_background_get_occluded (background));
+
+  /* About to be found occluded when the shader is stopped */
+  meta_background_set_shader (pending_background,
+                              SOLID_SHADER ("vec4 (1.0, 0.0, 0.0, 1.0)"),
+                              &error);
+  g_assert_no_error (error);
+  background_test_run_for (100);
+  meta_background_set_shader (pending_background, NULL, &error);
+  background_test_run_for (600);
+  g_assert_false (meta_background_get_occluded (pending_background));
+}
+
 static void
 test_color_state (void)
 {
@@ -365,6 +393,8 @@ init_tests (void)
   g_test_add_func ("/background/shader/params", test_shader_params);
   g_test_add_func ("/background/shader/invalid", test_shader_invalid);
   g_test_add_func ("/background/shader/paused", test_shader_paused);
+  g_test_add_func ("/background/shader/stopped/occlusion",
+                   test_shader_stopped_occlusion);
   g_test_add_func ("/background/color-state", test_color_state);
 }
 

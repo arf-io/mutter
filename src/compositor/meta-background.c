@@ -1688,6 +1688,10 @@ meta_background_set_shader (MetaBackground  *self,
 
       g_clear_handle_id (&self->shader_timeout_id, mtk_source_remove);
       g_clear_object (&self->shader_pipeline);
+      /* A still background is never occluded */
+      g_clear_handle_id (&self->occlusion_timeout_id, mtk_source_remove);
+      self->unanswered_since_us = 0;
+      set_occluded (self, FALSE);
       mark_changed (self);
       return TRUE;
     }
