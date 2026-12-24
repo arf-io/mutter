@@ -1204,6 +1204,16 @@ wayland_test_cases = [
     ],
   },
   {
+    'name': 'background-surface',
+    'suite': 'wayland',
+    'sources': [
+      'background-surface-tests.c',
+      'background-test-utils.c',
+      'background-test-utils.h',
+      wayland_test_utils,
+    ],
+  },
+  {
     'name': 'viewport-tests',
     'suite': 'wayland',
     'sources': [
