@@ -1043,6 +1043,15 @@ meta_background_get_texture (MetaBackground       *self,
           texture_height = monitor_area.height;
         }
 
+      /* A shader rendered at a reduced scale leaves a smaller texture */
+      if (monitor->texture &&
+          (cogl_texture_get_width (monitor->texture) != texture_width ||
+           cogl_texture_get_height (monitor->texture) != texture_height))
+        {
+          g_clear_object (&monitor->fbo);
+          g_clear_object (&monitor->texture);
+        }
+
       if (monitor->texture == NULL)
         {
           CoglOffscreen *offscreen;
