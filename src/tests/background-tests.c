@@ -390,6 +390,34 @@ test_shader_stopped_size (void)
   g_assert_cmpint (cogl_texture_get_height (texture), ==, 400);
 }
 
+/* The last frame of a window that went away does not survive a monitor
+ * change */
+static void
+test_window_source_monitors_changed (void)
+{
+  static const char * const args[] = { "ffff0000", NULL };
+  g_autoptr (MetaBackground) background = create_background ();
+  g_autoptr (MetaVirtualMonitor) second_monitor = NULL;
+  g_autoptr (BackgroundTestClient) client = NULL;
+
+  set_still_texture (background);
+  client = background_test_client_new (test_context, TRUE, args);
+  meta_background_set_window_source (background, client->window_actor,
+                                     G_DESKTOP_BACKGROUND_STYLE_ZOOM);
+  background_test_wait_for (has_frame (background));
+  g_clear_pointer (&client, background_test_client_destroy);
+  g_assert_true (has_frame (background));
+
+  second_monitor = meta_create_test_monitor (test_context, 400, 400, 60.0);
+  background_test_wait_for (
+    meta_display_get_n_monitors (meta_context_get_display (test_context)) == 2);
+  g_assert_false (has_frame (background));
+
+  g_clear_object (&second_monitor);
+  background_test_wait_for (
+    meta_display_get_n_monitors (meta_context_get_display (test_context)) == 1);
+}
+
 static void
 test_color_state (void)
 {
@@ -437,6 +465,8 @@ init_tests (void)
   g_test_add_func ("/background/shader/params", test_shader_params);
   g_test_add_func ("/background/shader/invalid", test_shader_invalid);
   g_test_add_func ("/background/shader/paused", test_shader_paused);
+  g_test_add_func ("/background/window-source/monitors-changed",
+                   test_window_source_monitors_changed);
   g_test_add_func ("/background/shader/stopped/occlusion",
                    test_shader_stopped_occlusion);
   g_test_add_func ("/background/shader/stopped/size",
