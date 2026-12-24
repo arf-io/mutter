@@ -155,6 +155,8 @@ invalidate_monitor_backgrounds (MetaBackground *self)
   free_fbos (self);
   g_clear_pointer (&self->monitors, g_free);
   self->n_monitors = 0;
+  /* The last frame of a window source that went away is gone with them */
+  self->frozen = FALSE;
 
   if (self->display)
     {
