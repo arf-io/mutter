@@ -27,6 +27,7 @@
 #include <meta/meta-background-content.h>
 
 #include "backends/meta-backend-private.h"
+#include "compositor/meta-background-private.h"
 #include "tests/background-test-utils.h"
 #include "tests/meta-test-utils.h"
 #include "tests/meta-wayland-test-utils.h"
@@ -347,6 +348,49 @@ test_shader_stopped_occlusion (void)
 }
 
 static void
+set_still_texture (MetaBackground *background)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  ClutterBackend *clutter_backend = meta_backend_get_clutter_backend (backend);
+  CoglContext *cogl_context =
+    clutter_backend_get_cogl_context (clutter_backend);
+  ClutterActor *stage = meta_backend_get_stage (backend);
+  static const uint8_t data[] = { 255, 0, 0, 255 };
+  g_autoptr (CoglTexture) texture = NULL;
+  g_autoptr (GError) error = NULL;
+
+  texture = cogl_texture_2d_new_from_data (cogl_context, 1, 1,
+                                           COGL_PIXEL_FORMAT_RGBA_8888_PRE,
+                                           4, data, &error);
+  g_assert_no_error (error);
+  meta_background_set_blend_textures (background, texture, NULL, 0.0,
+                                      G_DESKTOP_BACKGROUND_STYLE_STRETCHED,
+                                      clutter_actor_get_color_state (stage));
+}
+
+/* A reduced render scale applies to the shader, not to what replaces it */
+static void
+test_shader_stopped_size (void)
+{
+  g_autoptr (MetaBackground) background = create_background ();
+  g_autoptr (GError) error = NULL;
+  CoglTexture *texture;
+
+  set_still_texture (background);
+  meta_background_set_shader_params (background, 30, 0.5);
+  meta_background_set_shader (background,
+                              SOLID_SHADER ("vec4 (0.0, 1.0, 0.0, 1.0)"),
+                              &error);
+  g_assert_no_error (error);
+  assert_frame_size (background, 200, 200);
+
+  meta_background_set_shader (background, NULL, &error);
+  texture = meta_background_get_texture (background, 0, NULL, NULL);
+  g_assert_cmpint (cogl_texture_get_width (texture), ==, 400);
+  g_assert_cmpint (cogl_texture_get_height (texture), ==, 400);
+}
+
+static void
 test_color_state (void)
 {
   MetaBackend *backend = meta_context_get_backend (test_context);
@@ -395,6 +439,8 @@ init_tests (void)
   g_test_add_func ("/background/shader/paused", test_shader_paused);
   g_test_add_func ("/background/shader/stopped/occlusion",
                    test_shader_stopped_occlusion);
+  g_test_add_func ("/background/shader/stopped/size",
+                   test_shader_stopped_size);
   g_test_add_func ("/background/color-state", test_color_state);
 }
 
