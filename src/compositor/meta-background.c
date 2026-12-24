@@ -34,6 +34,7 @@
 #include "meta/meta-background.h"
 #include "meta/meta-monitor-manager.h"
 #include "meta/util.h"
+#include "mtk/mtk.h"
 
 enum
 {
@@ -1323,8 +1324,8 @@ on_occlusion_timeout (gpointer user_data)
 
       remaining_us = OCCLUSION_TIMEOUT_US - (now_us - self->unanswered_since_us);
       self->occlusion_timeout_id =
-        g_timeout_add (MAX (1, (guint) (remaining_us / 1000)),
-                       on_occlusion_timeout, self);
+        mtk_timeout_add (MAX (1, (guint) (remaining_us / 1000)),
+                         on_occlusion_timeout, self);
     }
 
   return G_SOURCE_REMOVE;
@@ -1351,8 +1352,8 @@ queue_live_update (MetaBackground *self)
       if (!self->occlusion_timeout_id)
         {
           self->occlusion_timeout_id =
-            g_timeout_add (OCCLUSION_TIMEOUT_US / 1000,
-                           on_occlusion_timeout, self);
+            mtk_timeout_add (OCCLUSION_TIMEOUT_US / 1000,
+                             on_occlusion_timeout, self);
         }
     }
 
@@ -1384,8 +1385,8 @@ meta_background_painted (MetaBackground *self)
     {
       set_occluded (self, FALSE);
       /* Pick up the content that changed while occluded, outside the paint */
-      g_idle_add_full (G_PRIORITY_DEFAULT, emit_changed_idle,
-                       g_object_ref (self), g_object_unref);
+      mtk_idle_add_full (G_PRIORITY_DEFAULT, emit_changed_idle,
+                         g_object_ref (self), g_object_unref);
     }
 }
 
@@ -1399,7 +1400,7 @@ on_window_actor_damaged (MetaWindowActor *window_actor,
 static void
 clear_window_source (MetaBackground *self)
 {
-  g_clear_handle_id (&self->occlusion_timeout_id, g_source_remove);
+  g_clear_handle_id (&self->occlusion_timeout_id, mtk_source_remove);
 
   if (!self->window_actor)
     return;
@@ -1591,14 +1592,14 @@ on_shader_tick (gpointer user_data)
 static void
 update_shader_timer (MetaBackground *self)
 {
-  g_clear_handle_id (&self->shader_timeout_id, g_source_remove);
+  g_clear_handle_id (&self->shader_timeout_id, mtk_source_remove);
 
   if (!self->shader_pipeline || self->shader_paused)
     return;
 
   self->shader_last_tick_us = g_get_monotonic_time ();
-  self->shader_timeout_id = g_timeout_add (MAX (1, 1000 / self->shader_max_fps),
-                                           on_shader_tick, self);
+  self->shader_timeout_id = mtk_timeout_add (MAX (1, 1000 / self->shader_max_fps),
+                                             on_shader_tick, self);
 }
 
 /* Cogl compiles lazily and only warns about errors; find out whether the
@@ -1685,7 +1686,7 @@ meta_background_set_shader (MetaBackground  *self,
       if (!self->shader_pipeline)
         return TRUE;
 
-      g_clear_handle_id (&self->shader_timeout_id, g_source_remove);
+      g_clear_handle_id (&self->shader_timeout_id, mtk_source_remove);
       g_clear_object (&self->shader_pipeline);
       mark_changed (self);
       return TRUE;
