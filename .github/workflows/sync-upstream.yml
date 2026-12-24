@@ -2,6 +2,7 @@
 # upstream/main and upstream/gnome-<number> here, and every upstream tag is
 # copied. Nothing else is touched: no merge, no change to our own branches.
 # See .github/README.md.
+# To start it by hand: Actions, Sync upstream, Run workflow.
 name: Sync upstream
 
 on:
