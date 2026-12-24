@@ -31,7 +31,7 @@ Upstream's tags are copied as they are.
 
 ## How upstream gets here
 
-[.github/workflows/sync-upstream.yml](workflows/sync-upstream.yml) runs every six hours. It copies
+[.github/workflows/sync-upstream.yml](workflows/sync-upstream.yml) runs once a day. It copies
 upstream's `main` and `gnome-*` branches from gitlab.gnome.org to the `upstream/` branches here, and
 copies the tags. It never forces a push and never touches `main` or `gnome-51`.
 

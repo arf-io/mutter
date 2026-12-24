@@ -7,7 +7,9 @@ name: Sync upstream
 
 on:
   schedule:
-    - cron: '23 */6 * * *'
+    # Once a day, 09:23 UTC. Upstream's stable branch moves a few times a month and
+    # nothing here acts on a change within hours.
+    - cron: '23 9 * * *'
   workflow_dispatch:
 
 permissions:
