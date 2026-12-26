@@ -87,6 +87,7 @@
 #include "wayland/meta-wayland-private.h"
 #include "wayland/meta-wayland-surface-private.h"
 #include "wayland/meta-window-wayland.h"
+#include "wayland/meta-wayland-titlebar-room.h"
 
 #ifdef HAVE_XWAYLAND
 #include "mtk/mtk-x11.h"
@@ -231,6 +232,8 @@ enum
   PROP_DISPLAY,
   PROP_EFFECT,
   PROP_TOP_EXTENSION,
+  PROP_TITLEBAR_ROOM,
+  PROP_TITLEBAR_ROOM_STATE,
   PROP_SUSPEND_STATE,
   PROP_MAPPED,
   PROP_MAIN_MONITOR,
@@ -389,6 +392,7 @@ meta_window_finalize (GObject *object)
 
   g_clear_object (&window->transient_for);
   g_clear_object (&window->cgroup_path);
+  g_clear_pointer (&window->titlebar_room, g_variant_unref);
   g_clear_pointer (&window->preferred_logical_monitor,
                    meta_logical_monitor_id_free);
   g_clear_object (&window->monitor);
@@ -485,6 +489,12 @@ meta_window_get_property (GObject         *object,
     case PROP_TOP_EXTENSION:
       g_value_set_int (value, window->top_extension);
       break;
+    case PROP_TITLEBAR_ROOM:
+      g_value_set_variant (value, window->titlebar_room);
+      break;
+    case PROP_TITLEBAR_ROOM_STATE:
+      g_value_set_uint (value, window->titlebar_room_state);
+      break;
     case PROP_RESIZEABLE:
       g_value_set_boolean (value, window->has_resize_func);
       break;
@@ -545,6 +555,9 @@ meta_window_get_property (GObject         *object,
     }
 }
 
+static void meta_window_set_titlebar_room (MetaWindow *window,
+                                          GVariant   *room);
+
 static void
 meta_window_set_property (GObject         *object,
                           guint            prop_id,
@@ -563,6 +576,9 @@ meta_window_set_property (GObject         *object,
       break;
     case PROP_TOP_EXTENSION:
       meta_window_set_top_extension (window, g_value_get_int (value));
+      break;
+    case PROP_TITLEBAR_ROOM:
+      meta_window_set_titlebar_room (window, g_value_get_variant (value));
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -622,6 +638,27 @@ meta_window_class_init (MetaWindowClass *klass)
                       G_PARAM_READWRITE |
                       G_PARAM_STATIC_STRINGS |
                       G_PARAM_EXPLICIT_NOTIFY);
+
+  /**
+   * MetaWindow:titlebar-room:
+   *
+   * The room, as (left, right, height), the window is asked to keep free in
+   * its top bar. Clients that speak arf_titlebar_v1 are told.
+   */
+  obj_props[PROP_TITLEBAR_ROOM] =
+    g_param_spec_variant ("titlebar-room", NULL, NULL,
+                          G_VARIANT_TYPE ("(uuu)"), NULL,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * MetaWindow:titlebar-room-state:
+   *
+   * The client's answer: 0 not keeping the room, 1 keeping it, 2 keeping it
+   * beside a sidebar.
+   */
+  obj_props[PROP_TITLEBAR_ROOM_STATE] =
+    g_param_spec_uint ("titlebar-room-state", NULL, NULL, 0, 2, 0,
+                       G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
   obj_props[PROP_MINIMIZED] =
     g_param_spec_boolean ("minimized", NULL, NULL,
                           FALSE,
@@ -3478,7 +3515,7 @@ meta_window_can_tile_side_by_side (MetaWindow *window,
 
   meta_window_frame_rect_to_client_rect (window, &tile_area, &client_rect);
 
-  return client_rect.width >= window->size_hints.min_width &&
+  return client_rect.width >= meta_window_get_min_width (window) &&
          client_rect.height >= window->size_hints.min_height;
 }
 
@@ -3502,8 +3539,11 @@ void
 meta_window_maybe_apply_size_hints (MetaWindow   *window,
                                     MtkRectangle *target_rect)
 {
+  MetaSizeHints hints = window->size_hints;
+
   meta_window_frame_rect_to_client_rect (window, target_rect, target_rect);
-  ensure_size_hints_satisfied (target_rect, &window->size_hints);
+  hints.min_width = meta_window_get_min_width (window);
+  ensure_size_hints_satisfied (target_rect, &hints);
   meta_window_client_rect_to_frame_rect (window, target_rect, target_rect);
 }
 
@@ -6351,6 +6391,53 @@ meta_window_has_top_extension (MetaWindow *window)
   return window->top_extension > 0 &&
          (meta_window_config_is_maximized_vertically (window->config) ||
           meta_window_is_tiled_side_by_side (window));
+}
+
+static void
+meta_window_set_titlebar_room (MetaWindow *window,
+                               GVariant   *room)
+{
+  MetaWaylandSurface *surface;
+
+  if (window->titlebar_room && room &&
+      g_variant_equal (window->titlebar_room, room))
+    return;
+
+  g_clear_pointer (&window->titlebar_room, g_variant_unref);
+  window->titlebar_room = room ? g_variant_ref_sink (room) : NULL;
+
+  surface = meta_window_get_wayland_surface (window);
+  if (surface)
+    meta_wayland_titlebar_room_send (surface, window->titlebar_room);
+
+  g_object_notify_by_pspec (G_OBJECT (window), obj_props[PROP_TITLEBAR_ROOM]);
+}
+
+/* What a window reports as its narrowest includes the room it keeps at the
+ * ends of its title bar. That room is the shell's to change: a window about to
+ * be tiled is asked to keep less, so it must not stand in the way of the tile.
+ */
+int
+meta_window_get_min_width (MetaWindow *window)
+{
+  uint32_t left = 0, right = 0, height = 0;
+
+  if (window->titlebar_room_state > 0 && window->titlebar_room)
+    g_variant_get (window->titlebar_room, "(uuu)", &left, &right, &height);
+
+  return MAX (window->size_hints.min_width - (int) (left + right), 0);
+}
+
+void
+meta_window_set_titlebar_room_state (MetaWindow   *window,
+                                     unsigned int  state)
+{
+  if (window->titlebar_room_state == state)
+    return;
+
+  window->titlebar_room_state = state;
+  g_object_notify_by_pspec (G_OBJECT (window),
+                            obj_props[PROP_TITLEBAR_ROOM_STATE]);
 }
 
 /**
