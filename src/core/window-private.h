@@ -418,6 +418,9 @@ struct _MetaWindow
   /* Whether we're trying to constrain the window's titlebar to be onscreen */
   guint require_titlebar_visible : 1;
 
+  /* How far a maximized or tiled window may reach above its work area */
+  int top_extension;
+
   /* Whether we're sticky in the multi-workspace sense
    * (vs. the not-scroll-with-viewport sense, we don't
    * have no stupid viewports)
@@ -708,6 +711,8 @@ void meta_window_show_menu (MetaWindow         *window,
                             MetaWindowMenuType  menu,
                             int                 x,
                             int                 y);
+
+gboolean meta_window_has_top_extension (MetaWindow *window);
 
 void meta_window_get_work_area_for_logical_monitor (MetaWindow         *window,
                                                     MetaLogicalMonitor *logical_monitor,
