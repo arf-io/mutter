@@ -230,6 +230,7 @@ enum
   PROP_IS_ALIVE,
   PROP_DISPLAY,
   PROP_EFFECT,
+  PROP_TOP_EXTENSION,
   PROP_SUSPEND_STATE,
   PROP_MAPPED,
   PROP_MAIN_MONITOR,
@@ -481,6 +482,9 @@ meta_window_get_property (GObject         *object,
     case PROP_WM_CLASS:
       g_value_set_string (value, window->res_class);
       break;
+    case PROP_TOP_EXTENSION:
+      g_value_set_int (value, window->top_extension);
+      break;
     case PROP_RESIZEABLE:
       g_value_set_boolean (value, window->has_resize_func);
       break;
@@ -557,6 +561,9 @@ meta_window_set_property (GObject         *object,
     case PROP_EFFECT:
       window->pending_compositor_effect = g_value_get_int (value);
       break;
+    case PROP_TOP_EXTENSION:
+      meta_window_set_top_extension (window, g_value_get_int (value));
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -602,6 +609,19 @@ meta_window_class_init (MetaWindowClass *klass)
     g_param_spec_boolean ("maximized-vertically", NULL, NULL,
                           FALSE,
                           G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+  /**
+   * MetaWindow:top-extension:
+   *
+   * How far a maximized or side-tiled window may reach above its work area,
+   * over a strut such as the shell's top bar. See
+   * meta_window_set_top_extension().
+   */
+  obj_props[PROP_TOP_EXTENSION] =
+    g_param_spec_int ("top-extension", NULL, NULL,
+                      0, G_MAXINT, 0,
+                      G_PARAM_READWRITE |
+                      G_PARAM_STATIC_STRINGS |
+                      G_PARAM_EXPLICIT_NOTIFY);
   obj_props[PROP_MINIMIZED] =
     g_param_spec_boolean ("minimized", NULL, NULL,
                           FALSE,
@@ -6308,10 +6328,54 @@ meta_window_get_work_area_for_logical_monitor (MetaWindow         *window,
       tmp = tmp->next;
     }
 
+  if (meta_window_has_top_extension (window))
+    {
+      int extension = MIN (window->top_extension, area->y - logical_monitor->rect.y);
+
+      if (extension > 0)
+        {
+          area->y -= extension;
+          area->height += extension;
+        }
+    }
+
   meta_topic (META_DEBUG_WORKAREA,
               "Window %s monitor %d has work area %d,%d %d x %d",
               window->desc, logical_monitor->number,
               area->x, area->y, area->width, area->height);
+}
+
+gboolean
+meta_window_has_top_extension (MetaWindow *window)
+{
+  return window->top_extension > 0 &&
+         (meta_window_config_is_maximized_vertically (window->config) ||
+          meta_window_is_tiled_side_by_side (window));
+}
+
+/**
+ * meta_window_set_top_extension:
+ * @window: a #MetaWindow
+ * @height: how far the window may reach above its work area, or 0
+ *
+ * Lets a maximized or side-tiled window extend upwards over a strut, such as
+ * the shell's top bar, by at most @height and never beyond its monitor. The
+ * caller owns what is drawn there: it must leave the window's controls free.
+ * Floating and full-screen windows are not affected.
+ */
+void
+meta_window_set_top_extension (MetaWindow *window,
+                               int         height)
+{
+  g_return_if_fail (META_IS_WINDOW (window));
+  g_return_if_fail (height >= 0);
+
+  if (window->override_redirect || window->top_extension == height)
+    return;
+
+  window->top_extension = height;
+  g_object_notify_by_pspec (G_OBJECT (window), obj_props[PROP_TOP_EXTENSION]);
+  meta_window_queue (window, META_QUEUE_MOVE_RESIZE);
 }
 
 /**
