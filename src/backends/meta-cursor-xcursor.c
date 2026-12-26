@@ -21,7 +21,10 @@
 #include "backends/meta-cursor-xcursor.h"
 
 #include "backends/meta-backend-private.h"
+#include "backends/meta-cursor-halo.h"
+#include "backends/meta-cursor-renderer.h"
 #include "backends/meta-logical-monitor-private.h"
+#include "backends/meta-monitor-manager-private.h"
 #include "clutter/clutter.h"
 #include "cogl/cogl.h"
 #include "meta/prefs.h"
@@ -32,6 +35,7 @@ typedef struct _MetaCursorImageData
 {
   int scale;
   XcursorImages *xcursor_images;
+  MetaCursorHalo *halo;
 } MetaCursorImageData;
 
 struct _MetaCursorXcursor
@@ -48,6 +52,8 @@ struct _MetaCursorXcursor
 
   int current_frame;
   XcursorImages *xcursor_images;
+  /* set when the theme's file says how to turn its hues; owned by cursor_images */
+  MetaCursorHalo *halo;
 
   int theme_scale;
   gboolean invalidated;
@@ -147,6 +153,119 @@ meta_cursor_get_legacy_name (ClutterCursorType cursor)
   return NULL;
 }
 
+/*
+ * A resting halo cursor has no timer, so nothing would start it again: when one
+ * of the things that hold it still changes, ask the renderer to look once more.
+ */
+static MetaBackend *watched_backend;
+
+static void
+look_again (void)
+{
+  if (watched_backend)
+    {
+      meta_cursor_renderer_force_update (
+        meta_backend_get_cursor_renderer (watched_backend));
+    }
+}
+
+static void
+on_halo_pref_changed (MetaPreference pref,
+                      gpointer       user_data)
+{
+  if (pref == META_PREF_GNOME_ANIMATIONS)
+    look_again ();
+}
+
+static GSettings *
+get_a11y_settings (void)
+{
+  static GSettings *a11y = NULL;
+  static gboolean looked = FALSE;
+
+  if (!looked)
+    {
+      GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
+      g_autoptr (GSettingsSchema) schema =
+        g_settings_schema_source_lookup (source,
+                                         "org.gnome.desktop.a11y.interface",
+                                         TRUE);
+
+      looked = TRUE;
+      if (schema && g_settings_schema_has_key (schema, "reduced-motion"))
+        a11y = g_settings_new ("org.gnome.desktop.a11y.interface");
+    }
+
+  return a11y;
+}
+
+static void
+watch_stillness (MetaBackend *backend)
+{
+  static gboolean watching = FALSE;
+
+  if (watching)
+    return;
+
+  watching = TRUE;
+  watched_backend = backend;
+  g_object_add_weak_pointer (G_OBJECT (backend), (gpointer *) &watched_backend);
+
+  meta_prefs_add_listener (on_halo_pref_changed, NULL);
+  g_signal_connect (meta_backend_get_monitor_manager (backend),
+                    "power-save-mode-changed", G_CALLBACK (look_again), NULL);
+  if (get_a11y_settings ())
+    {
+      g_signal_connect (get_a11y_settings (), "changed::reduced-motion",
+                        G_CALLBACK (look_again), NULL);
+    }
+}
+
+/* A halo cursor rests when the person asked for less motion or the screens are off */
+static gboolean
+halo_is_still (MetaCursorXcursor *cursor_xcursor)
+{
+  MetaBackend *backend = meta_cursor_get_backend (META_CURSOR (cursor_xcursor));
+  MetaMonitorManager *monitor_manager =
+    meta_backend_get_monitor_manager (backend);
+  GSettings *a11y = get_a11y_settings ();
+
+  if (!meta_prefs_get_gnome_animations ())
+    return TRUE;
+
+  if (a11y && g_settings_get_enum (a11y, "reduced-motion") != 0)
+    return TRUE;
+
+  /* -1 is "cannot tell", 0 is on */
+  return meta_monitor_manager_get_power_save_mode (monitor_manager) >
+         META_POWER_SAVE_ON;
+}
+
+/* On battery saver it turns half as fast and is redrawn half as often */
+static int
+halo_slowdown (void)
+{
+  static GPowerProfileMonitor *monitor = NULL;
+
+  if (!monitor)
+    monitor = g_power_profile_monitor_dup_default ();
+
+  return g_power_profile_monitor_get_power_saver_enabled (monitor) ? 2 : 1;
+}
+
+static void
+draw_halo (MetaCursorXcursor *cursor_xcursor)
+{
+  int64_t now = 0;
+
+  if (!halo_is_still (cursor_xcursor))
+    now = g_get_monotonic_time () / 1000 / halo_slowdown ();
+
+  meta_cursor_halo_draw (cursor_xcursor->halo,
+                         (uint32_t *) cursor_xcursor->xcursor_images->images[0]->pixels,
+                         now);
+}
+
 static XcursorImages *
 create_blank_cursor_images (void)
 {
@@ -166,7 +285,8 @@ create_blank_cursor_images (void)
 static XcursorImages *
 load_cursor_on_client (MetaCursorXcursor *cursor_xcursor,
                        ClutterCursorType  cursor,
-                       int                scale)
+                       int                scale,
+                       MetaCursorHalo   **halo)
 {
   MetaCursor *meta_cursor = META_CURSOR (cursor_xcursor);
   XcursorImages *xcursor_images;
@@ -186,7 +306,16 @@ load_cursor_on_client (MetaCursorXcursor *cursor_xcursor,
                                      meta_cursor_get_theme_name (meta_cursor),
                                      meta_cursor_get_size (meta_cursor) * scale);
       if (xcursor_images)
-        return xcursor_images;
+        {
+          XcursorImage *first = xcursor_images->images[0];
+
+          *halo = meta_cursor_halo_load (cursor_names[i],
+                                         meta_cursor_get_theme_name (meta_cursor),
+                                         first->size,
+                                         first->width,
+                                         first->height);
+          return xcursor_images;
+        }
     }
 
   g_warning_once ("No cursor theme available, please install a cursor theme");
@@ -247,6 +376,7 @@ meta_cursor_xcursor_set_theme_scale (MetaCursorXcursor *cursor_xcursor,
 
   cursor_xcursor->theme_scale = theme_scale;
   cursor_xcursor->xcursor_images = NULL;
+  cursor_xcursor->halo = NULL;
   clutter_cursor_invalidate (CLUTTER_CURSOR (cursor_xcursor));
 }
 
@@ -274,6 +404,9 @@ meta_cursor_xcursor_is_animated (ClutterCursor *cursor)
 {
   MetaCursorXcursor *cursor_xcursor = META_CURSOR_XCURSOR (cursor);
 
+  if (cursor_xcursor->halo)
+    return !halo_is_still (cursor_xcursor);
+
   return (cursor_xcursor->xcursor_images &&
           cursor_xcursor->xcursor_images->nimage > 1);
 }
@@ -292,6 +425,13 @@ meta_cursor_xcursor_tick_frame (ClutterCursor *cursor)
   if (!clutter_cursor_is_animated (cursor))
     return;
 
+  if (cursor_xcursor->halo)
+    {
+      draw_halo (cursor_xcursor);
+      clutter_cursor_invalidate (cursor);
+      return;
+    }
+
   cursor_xcursor->current_frame++;
 
   if (cursor_xcursor->current_frame >= cursor_xcursor->xcursor_images->nimage)
@@ -308,6 +448,9 @@ meta_cursor_xcursor_get_current_frame_time (ClutterCursor *cursor)
 
   g_return_val_if_fail (clutter_cursor_is_animated (cursor), 0);
 
+  if (cursor_xcursor->halo)
+    return meta_cursor_halo_get_delay (cursor_xcursor->halo) * halo_slowdown ();
+
   xcursor_images = cursor_xcursor->xcursor_images;
   return xcursor_images->images[cursor_xcursor->current_frame]->delay;
 }
@@ -316,6 +459,7 @@ static void
 load_cursor_from_theme (MetaCursorXcursor *cursor_xcursor)
 {
   XcursorImages *xcursor_images = NULL;
+  MetaCursorHalo *halo = NULL;
   unsigned int i;
   ClutterCursorType cursor_type;
 
@@ -330,7 +474,10 @@ load_cursor_from_theme (MetaCursorXcursor *cursor_xcursor)
       image_data = &g_array_index (cursor_xcursor->cursor_images,
                                    MetaCursorImageData, i);
       if (image_data->scale == cursor_xcursor->theme_scale)
-        xcursor_images = image_data->xcursor_images;
+        {
+          xcursor_images = image_data->xcursor_images;
+          halo = image_data->halo;
+        }
     }
 
   if (!xcursor_images)
@@ -338,10 +485,13 @@ load_cursor_from_theme (MetaCursorXcursor *cursor_xcursor)
       MetaCursorImageData new_cursor;
 
       new_cursor.scale = cursor_xcursor->theme_scale;
+      new_cursor.halo = NULL;
       new_cursor.xcursor_images =
         load_cursor_on_client (cursor_xcursor,
                                cursor_type,
-                               new_cursor.scale);
+                               new_cursor.scale,
+                               &new_cursor.halo);
+      halo = new_cursor.halo;
 
       xcursor_images = new_cursor.xcursor_images;
       g_array_append_val (cursor_xcursor->cursor_images, new_cursor);
@@ -351,7 +501,13 @@ load_cursor_from_theme (MetaCursorXcursor *cursor_xcursor)
     return;
 
   cursor_xcursor->xcursor_images = xcursor_images;
+  cursor_xcursor->halo = halo;
   cursor_xcursor->current_frame = 0;
+  if (cursor_xcursor->halo)
+    {
+      watch_stillness (meta_cursor_get_backend (META_CURSOR (cursor_xcursor)));
+      draw_halo (cursor_xcursor);
+    }
 }
 
 static void
@@ -505,6 +661,7 @@ static void
 clear_cursor_image_data (MetaCursorImageData *data)
 {
   g_clear_pointer (&data->xcursor_images, xcursor_images_destroy);
+  g_clear_pointer (&data->halo, meta_cursor_halo_free);
 }
 
 static void
