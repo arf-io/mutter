@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="arf_titlebar_v1">
+  <interface name="arf_titlebar_manager_v1" version="1">
+    <description summary="room the shell's shared row takes in a window"/>
+    <request name="destroy" type="destructor"/>
+    <request name="get_titlebar">
+      <arg name="id" type="new_id" interface="arf_titlebar_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="arf_titlebar_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="room">
+      <description summary="keep this much free at each end of the top bar; zeros: none"/>
+      <arg name="left" type="uint"/>
+      <arg name="right" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+    <request name="set_state">
+      <description summary="0: not keeping room, 1: keeping it, 2: keeping it beside a sidebar"/>
+      <arg name="state" type="uint"/>
+    </request>
+  </interface>
+</protocol>
