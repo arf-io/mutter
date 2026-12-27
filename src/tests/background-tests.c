@@ -160,6 +160,83 @@ test_window_source (void)
   g_assert_false (has_frame (background));
 }
 
+static CoglTexture *
+create_solid_texture (uint8_t red,
+                      uint8_t green,
+                      uint8_t blue)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  ClutterBackend *clutter_backend = meta_backend_get_clutter_backend (backend);
+  CoglContext *cogl_context =
+    clutter_backend_get_cogl_context (clutter_backend);
+  uint8_t data[] = { red, green, blue, 0xff };
+  g_autoptr (GError) error = NULL;
+  CoglTexture *texture;
+
+  texture = cogl_texture_2d_new_from_data (cogl_context, 1, 1,
+                                           COGL_PIXEL_FORMAT_RGBA_8888_PRE,
+                                           4, data, &error);
+  g_assert_no_error (error);
+
+  return texture;
+}
+
+static void
+assert_channel (uint32_t pixel,
+                int      shift,
+                int      expected)
+{
+  g_assert_cmpint (abs ((int) ((pixel >> shift) & 0xff) - expected), <=, 2);
+}
+
+/* A window with an alpha channel lies over the still background, whose blend
+ * of two textures goes on changing under it */
+static void
+test_window_see_through (void)
+{
+  /* nothing, then half blue (premultiplied) */
+  static const char * const colors[] = { "00000000", "80000080", NULL };
+  g_autoptr (MetaBackground) background = create_background ();
+  g_autoptr (BackgroundTestClient) client = NULL;
+  g_autoptr (CoglTexture) red = create_solid_texture (0xff, 0, 0);
+  g_autoptr (CoglTexture) green = create_solid_texture (0, 0xff, 0);
+  CoglColor color = { 0, 255, 0, 255 };
+  uint32_t pixel;
+
+  client = background_test_client_new (test_context, TRUE, colors);
+
+  /* over a color alone */
+  meta_background_set_color (background, &color);
+  meta_background_set_window_source (background, client->window_actor,
+                                     G_DESKTOP_BACKGROUND_STYLE_STRETCHED);
+  g_assert_cmphex (read_frame_pixel (background, 200, 200), ==, GREEN);
+
+  /* over a picture, and over a blend of two */
+  meta_background_set_texture (background, red,
+                               G_DESKTOP_BACKGROUND_STYLE_STRETCHED, NULL);
+  g_assert_cmphex (read_frame_pixel (background, 200, 200), ==, RED);
+  meta_background_set_blend_textures (background, red, green, 0.5,
+                                      G_DESKTOP_BACKGROUND_STYLE_STRETCHED,
+                                      NULL);
+  pixel = read_frame_pixel (background, 200, 200);
+  assert_channel (pixel, 24, 0x80);
+  assert_channel (pixel, 16, 0x80);
+  assert_channel (pixel, 8, 0);
+  assert_channel (pixel, 0, 0xff);
+
+  /* what the window does draw is mixed in by its alpha */
+  meta_background_set_texture (background, red,
+                               G_DESKTOP_BACKGROUND_STYLE_STRETCHED, NULL);
+  meta_wayland_test_driver_emit_sync_event (test_driver, 0);
+  meta_wayland_test_driver_wait_for_sync_point (test_driver, 1);
+  background_test_wait_for (read_frame_pixel (background, 200, 200) != RED);
+  pixel = read_frame_pixel (background, 200, 200);
+  assert_channel (pixel, 24, 0x7f);
+  assert_channel (pixel, 16, 0);
+  assert_channel (pixel, 8, 0x80);
+  assert_channel (pixel, 0, 0xff);
+}
+
 static void
 test_window_gone (void)
 {
@@ -459,6 +536,8 @@ static void
 init_tests (void)
 {
   g_test_add_func ("/background/window-source", test_window_source);
+  g_test_add_func ("/background/window-source/see-through",
+                   test_window_see_through);
   g_test_add_func ("/background/window-source/gone", test_window_gone);
   g_test_add_func ("/background/occlusion", test_occlusion);
   g_test_add_func ("/background/shader/render", test_shader_render);
