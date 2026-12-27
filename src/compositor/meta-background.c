@@ -78,7 +78,8 @@ struct _MetaBackground
   guint wallpaper_allocation_failed : 1;
 
   /* Live source: the content of a background surface window, drawn over the
-   * still textures above, which remain the fallback. */
+   * still textures above, which show through where it is see-through and
+   * remain the fallback. */
   MetaWindowActor *window_actor;
   GDesktopBackgroundStyle window_style;
 
@@ -579,18 +580,20 @@ typedef enum
   PIPELINE_REPLACE,
   PIPELINE_ADD,
   PIPELINE_OVER_REVERSE,
+  PIPELINE_OVER,
 } PipelineType;
 
 static CoglPipeline *
 create_pipeline (CoglContext  *cogl_context,
                  PipelineType  type)
 {
-  const char * const blend_strings[3] = {
+  const char * const blend_strings[4] = {
     [PIPELINE_REPLACE] = "RGBA = ADD (SRC_COLOR, 0)",
     [PIPELINE_ADD] = "RGBA = ADD (SRC_COLOR, DST_COLOR)",
     [PIPELINE_OVER_REVERSE] = "RGBA = ADD (SRC_COLOR * (1 - DST_COLOR[A]), DST_COLOR)",
+    [PIPELINE_OVER] = "RGBA = ADD (SRC_COLOR, DST_COLOR * (1 - SRC_COLOR[A]))",
   };
-  static CoglPipeline *templates[3];
+  static CoglPipeline *templates[4];
 
   if (templates[type] == NULL)
     {
@@ -740,12 +743,6 @@ get_window_texture (MetaBackground *self)
   return meta_multi_texture_get_plane (multi_texture, 0);
 }
 
-/* The live (window) source for one monitor, copied into a monitor-sized
- * texture of our own, laid out with the window style over the background
- * color. The copy is needed even when the window matches the monitor pixel
- * for pixel: consumers that scale the background down (overview, workspace
- * thumbnails) sample it with mipmaps, which client (dmabuf) buffers can't
- * have, and it decouples us from the client's buffer release. */
 static void
 set_shader_uniforms (MetaBackground *self,
                      CoglPipeline   *pipeline,
@@ -840,6 +837,118 @@ get_shader_texture (MetaBackground        *self,
   return monitor->texture;
 }
 
+/* The still background, its textures and colors, drawn over all of a
+ * monitor-sized framebuffer. texture_width and texture_height are the
+ * framebuffer's size. */
+static void
+draw_still (MetaBackground  *self,
+            CoglFramebuffer *fbo,
+            MtkRectangle    *geometry,
+            float            monitor_scale,
+            int              texture_width,
+            int              texture_height)
+{
+  CoglContext *cogl_context = cogl_framebuffer_get_context (fbo);
+  MtkRectangle monitor_area = *geometry;
+  gboolean bare_region_visible = FALSE;
+
+  if (self->style != G_DESKTOP_BACKGROUND_STYLE_WALLPAPER)
+    {
+      monitor_area.x = (int) (monitor_area.x * monitor_scale);
+      monitor_area.y = (int) (monitor_area.y * monitor_scale);
+      monitor_area.width = (int) (monitor_area.width * monitor_scale);
+      monitor_area.height = (int) (monitor_area.height * monitor_scale);
+    }
+
+  cogl_framebuffer_orthographic (fbo, 0, 0,
+                                 monitor_area.width, monitor_area.height,
+                                 -1.0f, 1.0f);
+
+  /* A color or gradient alone is all bare */
+  if (self->texture1 == NULL && self->texture2 == NULL)
+    bare_region_visible = TRUE;
+
+  if (self->texture2 != NULL && self->blend_factor != 0.0f)
+    {
+      CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_REPLACE);
+      int mipmap_level;
+      CoglColor color;
+
+      mipmap_level = get_best_mipmap_level (self->texture2,
+                                            texture_width,
+                                            texture_height);
+
+      cogl_color_init_from_4f (&color,
+                               self->blend_factor, self->blend_factor,
+                               self->blend_factor, self->blend_factor);
+      cogl_pipeline_set_color (pipeline, &color);
+      cogl_pipeline_set_layer_texture (pipeline, 0, self->texture2);
+      cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
+      cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
+
+      bare_region_visible |= draw_texture (self, self->style,
+                                          fbo, pipeline,
+                                          self->texture2, &monitor_area,
+                                          monitor_scale);
+
+      g_object_unref (pipeline);
+    }
+  else
+    {
+      cogl_framebuffer_clear4f (fbo,
+                                COGL_BUFFER_BIT_COLOR,
+                                0.0, 0.0, 0.0, 0.0);
+    }
+
+  if (self->texture1 != NULL && self->blend_factor != 1.0)
+    {
+      CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_ADD);
+      int mipmap_level;
+      CoglColor color;
+
+      mipmap_level = get_best_mipmap_level (self->texture1,
+                                            texture_width,
+                                            texture_height);
+
+      cogl_color_init_from_4f (&color,
+                               (1 - self->blend_factor), (1 - self->blend_factor),
+                               (1 - self->blend_factor), (1 - self->blend_factor));
+      cogl_pipeline_set_color (pipeline, &color);
+      cogl_pipeline_set_layer_texture (pipeline, 0, self->texture1);
+      cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
+      cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
+
+      bare_region_visible |= draw_texture (self, self->style,
+                                           fbo, pipeline,
+                                           self->texture1, &monitor_area,
+                                           monitor_scale);
+
+      g_object_unref (pipeline);
+    }
+
+  if (bare_region_visible)
+    {
+      CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_OVER_REVERSE);
+
+      ensure_color_texture (self);
+      cogl_pipeline_set_layer_texture (pipeline, 0, self->color_texture);
+      cogl_framebuffer_draw_rectangle (fbo,
+                                       pipeline,
+                                       0, 0,
+                                       monitor_area.width, monitor_area.height);
+      g_object_unref (pipeline);
+    }
+}
+
+/* The live (window) source for one monitor, copied into a monitor-sized
+ * texture of our own, laid out with the window style. A window with an alpha
+ * channel is drawn over the still background, which so shows through where the
+ * window is see-through, and keeps changing under it (a blend of two textures
+ * that follows the time of day); one without is drawn over the background
+ * color. The copy is needed even when the window matches the monitor pixel for
+ * pixel: consumers that scale the background down (overview, workspace
+ * thumbnails) sample it with mipmaps, which client (dmabuf) buffers can't have,
+ * and it decouples us from the client's buffer release. */
 static CoglTexture *
 get_live_texture (MetaBackground        *self,
                   MetaBackgroundMonitor *monitor,
@@ -855,6 +964,7 @@ get_live_texture (MetaBackground        *self,
   int texture_width, texture_height;
   g_autoptr (GError) error = NULL;
   g_autoptr (CoglPipeline) pipeline = NULL;
+  gboolean see_through = texture_has_alpha (window_texture);
 
   if (meta_backend_is_stage_views_scaled (backend))
     {
@@ -902,13 +1012,23 @@ get_live_texture (MetaBackground        *self,
       monitor_area.height = texture_height;
     }
 
+  if (see_through)
+    {
+      draw_still (self, monitor->fbo, geometry, monitor_scale,
+                  texture_width, texture_height);
+    }
+
   cogl_framebuffer_orthographic (monitor->fbo, 0, 0,
                                  monitor_area.width, monitor_area.height,
                                  -1.0f, 1.0f);
-  cogl_framebuffer_clear4f (monitor->fbo, COGL_BUFFER_BIT_COLOR,
-                            0.0, 0.0, 0.0, 0.0);
+  if (!see_through)
+    {
+      cogl_framebuffer_clear4f (monitor->fbo, COGL_BUFFER_BIT_COLOR,
+                                0.0, 0.0, 0.0, 0.0);
+    }
 
-  pipeline = create_pipeline (cogl_context, PIPELINE_REPLACE);
+  pipeline = create_pipeline (cogl_context,
+                              see_through ? PIPELINE_OVER : PIPELINE_REPLACE);
   cogl_pipeline_set_layer_texture (pipeline, 0, window_texture);
   cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (style));
   /* Client buffers have no mipmaps */
@@ -1031,7 +1151,6 @@ meta_background_get_texture (MetaBackground       *self,
   if (monitor->dirty)
     {
       g_autoptr (GError) catch_error = NULL;
-      gboolean bare_region_visible = FALSE;
       int texture_width, texture_height;
 
       if (meta_backend_is_stage_views_scaled (backend))
@@ -1067,14 +1186,6 @@ meta_background_get_texture (MetaBackground       *self,
           monitor->fbo = COGL_FRAMEBUFFER (offscreen);
         }
 
-      if (self->style != G_DESKTOP_BACKGROUND_STYLE_WALLPAPER)
-        {
-          monitor_area.x = (int) (monitor_area.x * monitor_scale);
-          monitor_area.y = (int) (monitor_area.y * monitor_scale);
-          monitor_area.width = (int) (monitor_area.width * monitor_scale);
-          monitor_area.height = (int) (monitor_area.height * monitor_scale);
-        }
-
       if (!cogl_framebuffer_allocate (monitor->fbo, &catch_error))
         {
           /* Texture or framebuffer allocation failed; it's unclear why this happened;
@@ -1087,82 +1198,8 @@ meta_background_get_texture (MetaBackground       *self,
           return NULL;
         }
 
-      cogl_framebuffer_orthographic (monitor->fbo, 0, 0,
-                                     monitor_area.width,
-                                     monitor_area.height,
-                                     -1.0f,
-                                     1.0f);
-
-      if (self->texture2 != NULL && self->blend_factor != 0.0f)
-        {
-          CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_REPLACE);
-          int mipmap_level;
-          CoglColor color;
-
-          mipmap_level = get_best_mipmap_level (self->texture2,
-                                                texture_width,
-                                                texture_height);
-
-          cogl_color_init_from_4f (&color,
-                                   self->blend_factor, self->blend_factor,
-                                   self->blend_factor, self->blend_factor);
-          cogl_pipeline_set_color (pipeline, &color);
-          cogl_pipeline_set_layer_texture (pipeline, 0, self->texture2);
-          cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
-          cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
-
-          bare_region_visible = draw_texture (self, self->style,
-                                              monitor->fbo, pipeline,
-                                              self->texture2, &monitor_area,
-                                              monitor_scale);
-
-          g_object_unref (pipeline);
-        }
-      else
-        {
-          cogl_framebuffer_clear4f (monitor->fbo,
-                                    COGL_BUFFER_BIT_COLOR,
-                                    0.0, 0.0, 0.0, 0.0);
-        }
-
-      if (self->texture1 != NULL && self->blend_factor != 1.0)
-        {
-          CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_ADD);
-          int mipmap_level;
-          CoglColor color;
-
-          mipmap_level = get_best_mipmap_level (self->texture1,
-                                                texture_width,
-                                                texture_height);
-
-          cogl_color_init_from_4f (&color,
-                                   (1 - self->blend_factor), (1 - self->blend_factor),
-                                   (1 - self->blend_factor), (1 - self->blend_factor));
-          cogl_pipeline_set_color (pipeline, &color);
-          cogl_pipeline_set_layer_texture (pipeline, 0, self->texture1);
-          cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
-          cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
-
-          bare_region_visible |= draw_texture (self, self->style,
-                                               monitor->fbo, pipeline,
-                                               self->texture1, &monitor_area,
-                                               monitor_scale);
-
-          g_object_unref (pipeline);
-        }
-
-      if (bare_region_visible)
-        {
-          CoglPipeline *pipeline = create_pipeline (cogl_context, PIPELINE_OVER_REVERSE);
-
-          ensure_color_texture (self);
-          cogl_pipeline_set_layer_texture (pipeline, 0, self->color_texture);
-          cogl_framebuffer_draw_rectangle (monitor->fbo,
-                                           pipeline,
-                                           0, 0,
-                                           monitor_area.width, monitor_area.height);
-          g_object_unref (pipeline);
-        }
+      draw_still (self, monitor->fbo, &geometry, monitor_scale,
+                  texture_width, texture_height);
 
       monitor->dirty = FALSE;
     }
@@ -1451,8 +1488,10 @@ on_window_actor_destroy (MetaWindowActor *window_actor,
  *
  * Shows the content of a window, typically a background surface of a trusted
  * helper (meta_window_is_background_surface()), as this background, following
- * every update of it. The textures and colors set with the other setters
- * remain the fallback: they are shown while the window has no usable buffer.
+ * every update of it. The textures and colors set with the other setters are
+ * shown where the window is see-through (its buffer has an alpha channel),
+ * and remain the fallback: they alone are shown while the window has no usable
+ * buffer.
  * When the window goes away (for instance, its client crashed), its last frame
  * stays until the background changes in any other way (including monitor
  * changes), then the fallback is shown.
