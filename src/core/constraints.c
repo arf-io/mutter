@@ -768,7 +768,7 @@ get_size_limits (MetaWindow   *window,
    * don't actually use the position of those rects.
    */
   min_size->x = min_size->y = max_size->x = max_size->y = 0;
-  min_size->width  = window->size_hints.min_width;
+  min_size->width  = meta_window_get_min_width (window);
   min_size->height = window->size_hints.min_height;
   max_size->width  = window->size_hints.max_width;
   max_size->height = window->size_hints.max_height;
@@ -1891,6 +1891,7 @@ constrain_fully_onscreen (MetaWindow         *window,
    */
   if (window->type == META_WINDOW_DESKTOP ||
       window->type == META_WINDOW_DOCK    ||
+      meta_window_has_top_extension (window) ||
       meta_window_is_fullscreen (window)  ||
       !window->require_fully_onscreen     ||
       info->is_user_action                ||
@@ -1955,6 +1956,7 @@ constrain_titlebar_visible (MetaWindow         *window,
    */
   if (window->type == META_WINDOW_DESKTOP ||
       window->type == META_WINDOW_DOCK    ||
+      meta_window_has_top_extension (window) ||
       meta_window_is_fullscreen (window)  ||
       !window->require_titlebar_visible   ||
       unconstrained_user_action           ||

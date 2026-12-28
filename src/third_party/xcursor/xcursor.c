@@ -892,6 +892,23 @@ XcursorFileLoadImages (FILE *file,
   return XcursorXcFileLoadImages (&f, size);
 }
 
+FILE *
+xcursor_library_open (const char *file,
+                      const char *theme)
+{
+  FILE *f = NULL;
+
+  if (!file)
+    return NULL;
+
+  if (theme)
+    f = XcursorScanTheme (theme, file);
+  if (!f)
+    f = XcursorScanTheme ("default", file);
+
+  return f == XCURSOR_SCAN_CORE ? NULL : f;
+}
+
 XcursorImages *
 xcursor_library_load_images (const char *file,
                              const char *theme,

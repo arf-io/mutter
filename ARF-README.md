@@ -295,6 +295,7 @@ coding agent then adapts the series and hands it back in. The rules for that are
 Newest first. Entries above the line "Before the fork had releases" are written by `arf-forks` at each release.
 
 <!-- arf:changelog -->
+- **51.2-arf-8** (2026-12-28): upstream 51.2; 16 patches
 
 ### Before the fork had releases
 

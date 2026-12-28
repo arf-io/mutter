@@ -3,8 +3,10 @@
 #pragma once
 
 #include "cogl/cogl.h"
+#include "core/util-private.h"
 #include "meta/meta-background.h"
 
+META_EXPORT_TEST
 CoglTexture * meta_background_get_texture (MetaBackground         *self,
                                            int                     monitor_index,
                                            MtkRectangle           *texture_area,

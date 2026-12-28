@@ -26,6 +26,8 @@
  */
 #pragma once
 
+#include <stdio.h>
+
 #ifdef HAVE_XWAYLAND
 #include <X11/Xcursor/Xcursor.h>
 #else
@@ -57,6 +59,10 @@ XcursorImages * xcursor_images_create (int size);
 XcursorImages * xcursor_library_load_images (const char *library,
                                              const char *theme,
                                              int         size);
+
+/* arch-mac: the file a cursor of this theme is loaded from, or NULL */
+FILE * xcursor_library_open (const char *file,
+                             const char *theme);
 
 XcursorImage * xcursor_image_create (int width,
                                      int height);

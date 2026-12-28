@@ -27,6 +27,9 @@ wayland_test_client_utils_deps = [
 
 wayland_test_clients = [
   {
+    'name': 'background-surface',
+  },
+  {
     'name': 'buffer-transform',
   },
   {
