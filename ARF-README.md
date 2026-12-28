@@ -201,8 +201,9 @@ On battery saver it turns and redraws half as often.
 
 - Areas: `src/backends/meta-cursor-halo.c`, `.h`, `meta-cursor-halo-compose.h`,
   `meta-cursor-xcursor.c`, `src/third_party/xcursor/`, `src/meson.build`.
-- No test in this fork. The distribution's own test suite compiles the loader and the composing code
-  and checks them against its theme generator.
+- No test in upstream's suite. [`arf/tests/test_cursor_halo.py`](arf/tests/README.md) compiles the
+  loader and the composing code and checks them against files and pictures from the distribution's
+  theme generator. Nothing draws the cursor in a running mutter.
 
 ### See-through windows
 

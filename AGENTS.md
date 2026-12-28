@@ -85,8 +85,8 @@ Put back **all** of the patch's change to that file, including the parts that di
    names and behaviour. If you cannot, say so in the note. The protocol file
    `src/wayland/protocol/arf-titlebar-v1.xml` must stay identical to the copy in the GTK 4 fork.
    The same holds for the cursor patch: the distribution depends on the chunk format it defines (type
-   `0xfffd5a01`, `META_HALO_CHUNK`), and a test of its own compiles `meta-cursor-halo.c` with its
-   headers, so the functions declared in `meta-cursor-halo.h` keep their names and behaviour.
+   `0xfffd5a01`, `META_HALO_CHUNK`), and `arf/tests/test_cursor_halo.py` compiles `meta-cursor-halo.c`
+   with its headers, so the functions declared in `meta-cursor-halo.h` keep their names and behaviour.
 
 ## What makes your result wait for a person
 
@@ -110,9 +110,12 @@ person.
   them, and say so.
 - Add tests for what your adaptation changed.
 - A test that was skipped has not passed. Report it as skipped.
-- Patches 12, 13 and 14 (the top extension, the title bar room, the cursor) have no test in this fork,
-  so passing tests say nothing about them. Read their adapted code with extra care and say in the note
-  what was not tested.
+- The distribution's checks in `arf/tests/` must pass too (see
+  [arf/tests/README.md](arf/tests/README.md)): `test_cursor_halo.py` for patch 14 and
+  `test_installed_files.py` for what the build installs.
+- Patches 12 and 13 (the top extension, the title bar room) have no test in this fork, so passing
+  tests say nothing about them. Patch 14 (the cursor) is checked only as far as its loader and
+  composer. Read their adapted code with extra care and say in the note what was not tested.
 - Timers and idles must pass `.gitlab-ci/check-glib-sources.sh`.
 - Build and test with the build and test script under `arf/ci/`. Say which tests ran and their results.
 

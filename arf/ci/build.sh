@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build this fork's mutter and run the tests that its patches add. For Arch Linux.
+# Build this fork's mutter and run the tests that its patches add and the checks
+# in arf/tests. For Arch Linux.
 #
 #   arf/ci/build.sh --deps        print the packages needed, one per line
 #   arf/ci/build.sh [BUILD_DIR]   configure, compile and test
@@ -9,8 +10,8 @@
 # of the gvdb subproject (subprojects/gvdb.wrap, gitlab.gnome.org), and only
 # when neither the checkout nor BUILD_DIR has it yet.
 #
-# Exit status 0 means that the build succeeded and every test case passed.
-# A case that failed, was skipped or did not run at all gives a non-zero status.
+# Exit status 0 means that the build succeeded and every test case and check
+# passed. One that failed, was skipped or did not run gives a non-zero status.
 
 set -euo pipefail
 
@@ -60,7 +61,8 @@ summary () {
   echo
   echo '== Summary'
   printf '%s\n' "${results[@]}"
-  echo 'Patches 12, 13 and 14 have no test in this fork: nothing above says anything about them.'
+  echo 'Patches 12 and 13 have no test in this fork: nothing above says anything about them.'
+  echo 'Patch 14: arf/tests checks its loader and composer; nothing here draws the cursor in a running mutter.'
   if ((failed)); then
     echo 'RESULT: FAILED'
   else
@@ -129,6 +131,23 @@ export XDG_CONFIG_HOME=$out/home/.config
 export XDG_DATA_HOME=$out/home/.local/share
 export PYTHONDONTWRITEBYTECODE=1
 export PATH=/usr/bin:$PATH
+
+# The checks of arf/tests, on the copy of the source: they need no build, so a
+# failure is seen early. The last line of each counts what passed; without that
+# line it did not finish.
+for check in cursor_halo installed_files; do
+  name="arf/tests/test_$check.py"
+  echo "== $name"
+  checklog=$out/tmp/$check.log
+  status=0
+  python3 -B "$name" "$src" 2>&1 | tee "$checklog" || status=$?
+  total=$(sed -n 's|^\([0-9]*/[0-9]*\) passed$|\1|p' "$checklog")
+  if ((status == 0)) && [[ -n $total ]]; then
+    record passed "$name" "$total"
+  else
+    record FAILED "$name" "${total:-it did not finish, status $status}"
+  fi
+done
 
 echo '== Configuring'
 options=(
