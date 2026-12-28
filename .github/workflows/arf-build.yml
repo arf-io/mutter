@@ -1,0 +1,60 @@
+# Builds the fork and runs the tests of its patches: arf/ci/build.sh.
+name: arf build
+
+on:
+  pull_request:
+    branches: [main, next]
+  push:
+    branches: [main, next, 'arf-merge/**', 'arf-ci/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arf-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Before the checkout: without git it downloads an archive, not a repository.
+      - name: Update and install git
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the build and test packages
+        run: |
+          # Not through a pipe into pacman: it then fails to reopen its terminal.
+          packages=$(arf/ci/build.sh --deps)
+          pacman -S --noconfirm --needed $packages
+
+      - name: Build and test
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          arf/ci/build.sh
+
+      - name: Check that the build left the checkout untouched
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          status=$(git status --porcelain --ignored)
+          left=$(grep -v '^!! _arf-build/$' <<< "$status" || true)
+          printf '%s' "$left"
+          test -z "$left"
+
+      - name: Upload the meson logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meson-logs
+          path: _arf-build/build/meson-logs/
