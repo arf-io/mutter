@@ -14,6 +14,7 @@ project is in [README.md](../README.md).
 - Rules for coding agents and people who adapt the patches: [AGENTS.md](../AGENTS.md).
 
 The `upstream/` branches are copies of upstream's branches, made once a day by
-[sync-upstream.yml](workflows/sync-upstream.yml), which also copies upstream's tags.
+[sync-upstream.yml](workflows/sync-upstream.yml), which also copies upstream's tags
+(the program that makes releases, `arf-forks`, fetches them from upstream itself).
 
 The license is upstream's: GPL-2.0-or-later, see [COPYING](../COPYING).

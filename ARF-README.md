@@ -248,15 +248,18 @@ Moving `main` to a new series is one deliberate step.
 A tag belongs to `main` when it is of the same series (the same major number) as the release that
 `main` ships; every other newer tag belongs to `next`.
 
-A *release* of the fork is a tag `<upstream tag>-arf-<build>`, for example `51.2-arf-8`. Its commit
-has two parents: first the line's previous head, second the upstream tag with the patch commits
-replayed on it (the series). Its content is upstream's tag, plus the patches, plus the fork's own
-files. A line therefore only moves forward (fast-forward) and is never force-pushed.
+A *release* of the fork is a tag `<upstream tag>-arf-<build>`, for example `51.2-arf-8`, that a
+line's history bears out: its commit is on the line's first-parent chain and has two parents: first
+the line's previous head, second the upstream tag with the patch commits replayed on it (the
+series). Its content is upstream's tag, plus the patches, plus the fork's own files. A line
+therefore only moves forward (fast-forward) and is never force-pushed. A tag of that form that the
+history does not bear out is a *stray* and releases nothing (the program's model says how it tells).
 
 The first build number for 51.2 is 8, because the distribution's mutter package was at release 7 when
 the fork began to number releases, and the build number becomes the package release.
 
-The fork's own files are `ARF-README.md`, `AGENTS.md`, everything under `arf/`, `.github/README.md`,
+The fork's own files are `ARF-README.md`, the fork's agents file (`AGENTS.md`, or `AGENTS-override.md`
+once upstream has an `AGENTS.md` of its own), everything under `arf/`, `.github/README.md`,
 `.github/workflows/arf-*.yml` and `.github/workflows/sync-upstream.yml`. They live on the line itself
 and are never part of the series.
 
@@ -277,6 +280,7 @@ git diff 51.2 51.2-arf-8
 The `upstream/` branches are exact copies of upstream's `main` and of its stable branches from
 `gnome-51` on, kept by [`sync-upstream.yml`](.github/workflows/sync-upstream.yml), which also copies
 upstream's tags.
+`arf-forks` does not read upstream's tags from there: it fetches them from upstream itself.
 
 ## How a new upstream tag is taken
 
