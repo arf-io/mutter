@@ -1,0 +1,16 @@
+[fork]
+name = "mutter"
+[upstream]
+url = "https://gitlab.gnome.org/GNOME/mutter.git"
+tags = '^\d+\.(alpha|beta|rc|\d+)(\.\d+)*$'
+series = '^(\d+)\.'
+[lines]
+main = "main"
+next = "next"
+[identity]
+name = "Damien Heiser"
+email = "dc@arf.io"
+[owned]
+paths = ["ARF-README.md", "arf/", ".github/README.md", ".github/workflows/arf-*.yml", ".github/workflows/sync-upstream.yml"]
+[release.first_build]
+"51.2" = 8
