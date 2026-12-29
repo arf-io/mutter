@@ -1,0 +1,283 @@
+# Takes upstream's new tags. For the newest new tag, or the one named by hand, it replays this fork's
+# patches on the tag, builds and tests the result, and publishes it as a release of the fork.
+#
+# Three jobs. `replay` and `build` can write nothing. `publish` holds the token that can write and
+# runs nothing of upstream's: it makes the release commit again from the same inputs and publishes
+# it only when it is, to the id, the commit that was built and tested. When a step fails nothing is
+# published, the run fails, and the artifact arf-result says where.
+#
+# The same file serves every fork, apart from the three values between the marks below. It comes
+# from the program's repository, fork/arf-take-upstream.yml, which also holds its tests.
+name: arf take upstream
+run-name: arf take upstream ${{ inputs.tag }}
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'An upstream tag to take (default: the newest new one). The tag a line ships gets its next build.'
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: arf-take-upstream
+  cancel-in-progress: false
+
+env:
+  # The program: a release of github.com/arf-io/arf-forks, and the SHA-256 of its binary.
+  ARF_FORKS_VERSION: 'v2026.12.29.2'
+  ARF_FORKS_SHA256: '34ac3e5954afc9432392b910c698f5ef6439162d9d25736be6e190604bc592b8'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  replay:
+    name: replay
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.replay.outputs.tag }}
+      release: ${{ steps.replay.outputs.release }}
+      commit: ${{ steps.replay.outputs.commit }}
+      date: ${{ steps.replay.outputs.date }}
+    steps:
+      # Before the checkout: without git it downloads an archive, not a repository.
+      - name: Update and install git and jq
+        run: pacman -Syu --noconfirm --needed git jq
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # The program fetches from upstream without this user's git settings, so an exception for
+      # the folder (safe.directory) does not reach it: the checkout has to be this user's own.
+      - name: Make the checkout this job's own
+        run: chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+
+      - name: Get the program
+        run: |
+          from=https://github.com/arf-io/arf-forks/releases/download/$ARF_FORKS_VERSION/arf-forks-x86_64-linux
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$RUNNER_TEMP/arf-forks" "$from"
+          echo "$ARF_FORKS_SHA256  $RUNNER_TEMP/arf-forks" | sha256sum --check --strict
+          install -m 755 "$RUNNER_TEMP/arf-forks" /usr/local/bin/arf-forks
+          arf-forks --version
+
+      - name: Replay the patches and compose the release
+        id: replay
+        env:
+          ASKED: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/arf-result"
+          result=$RUNNER_TEMP/arf-result/result.json
+          report=$RUNNER_TEMP/report.json
+          echo '[]' > "$result"
+          echo "dir=$RUNNER_TEMP/arf-result" >> "$GITHUB_OUTPUT"
+          arf-forks fetch-upstream
+          tag=$ASKED
+          if [[ -z $tag ]]; then
+            # One tag a run. Each line has at most one in the plan, and the runs take turns between
+            # them, so that a tag that keeps failing on one line does not keep the other waiting.
+            tag=$(arf-forks plan --json |
+              jq -r --argjson run "$GITHUB_RUN_NUMBER" 'if length == 0 then empty else .[$run % length].tag end')
+          fi
+          if [[ -z $tag ]]; then
+            echo "nothing new"
+            exit 0
+          fi
+          date=$(date +%s)
+          rc=0
+          arf-forks candidate --tag "$tag" --date "$date" --report "$report" || rc=$?
+          if (( rc == 4 )); then
+            echo "nothing to do for $tag"
+            exit 0
+          fi
+          [[ -s $report ]] || echo null > "$report"
+          if (( rc != 0 )); then
+            jq -n --arg tag "$tag" --slurpfile report "$report" \
+              '[{tag: $tag, step: "replay", report: $report[0]}]' > "$result"
+            exit "$rc"
+          fi
+          # From the report, not from what was typed: the program has checked these.
+          jq -e -r '"tag=\(.tag)", "release=\(.release)", "commit=\(.commit)"
+                    | select(test("^[a-z]+=[0-9A-Za-z._+-]+$"))' "$report" > "$RUNNER_TEMP/outputs"
+          test "$(wc -l < "$RUNNER_TEMP/outputs")" = 3
+          cat "$RUNNER_TEMP/outputs" >> "$GITHUB_OUTPUT"
+          echo "date=$date" >> "$GITHUB_OUTPUT"
+
+      # When a tag is handed on, the job that builds writes the result.
+      - name: Upload the result
+        if: always() && steps.replay.outputs.dir != '' && steps.replay.outputs.tag == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arf-result
+          path: ${{ steps.replay.outputs.dir }}/result.json
+          retention-days: 30
+
+  build:
+    name: build and test
+    needs: replay
+    if: needs.replay.outputs.tag != ''
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.replay.outputs.tag }}
+      RELEASE: ${{ needs.replay.outputs.release }}
+      COMMIT: ${{ needs.replay.outputs.commit }}
+      DATE: ${{ needs.replay.outputs.date }}
+    steps:
+      - name: Update and install git and jq
+        run: pacman -Syu --noconfirm --needed git jq
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Make the checkout this job's own
+        run: chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+
+      - name: Get the program
+        run: |
+          from=https://github.com/arf-io/arf-forks/releases/download/$ARF_FORKS_VERSION/arf-forks-x86_64-linux
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$RUNNER_TEMP/arf-forks" "$from"
+          echo "$ARF_FORKS_SHA256  $RUNNER_TEMP/arf-forks" | sha256sum --check --strict
+          install -m 755 "$RUNNER_TEMP/arf-forks" /usr/local/bin/arf-forks
+          arf-forks --version
+
+      - name: Make the release commit again
+        id: again
+        run: |
+          mkdir -p "$RUNNER_TEMP/arf-result"
+          echo "dir=$RUNNER_TEMP/arf-result" >> "$GITHUB_OUTPUT"
+          arf-forks fetch-upstream
+          arf-forks candidate --tag "$TAG" --date "$DATE" --report "$RUNNER_TEMP/report.json"
+          test "$(git rev-parse --verify "refs/arf/candidates/$RELEASE^{commit}")" = "$COMMIT"
+          git checkout --detach "$COMMIT"
+          echo "ARF_BASE=$(git rev-parse --verify "refs/arf/upstream/$TAG^{commit}")" >> "$GITHUB_ENV"
+
+      - name: Install the build and test packages
+        run: |
+          # Not through a pipe into pacman: it then fails to reopen its terminal.
+          packages=$(arf/ci/build.sh --deps)
+          pacman -S --noconfirm --needed $packages
+
+      - name: Build and test
+        id: build
+        run: arf/ci/build.sh
+
+      - name: Check that the build left the checkout untouched
+        run: |
+          status=$(git status --porcelain --ignored)
+          left=$(grep -v '^!! _arf-build/$' <<< "$status" || true)
+          printf '%s' "$left"
+          test -z "$left"
+
+      # Upstream's code has run in this job by now: what it writes here is a note, not a proof.
+      - name: Write the result
+        if: always() && steps.again.outputs.dir != ''
+        env:
+          BUILT: ${{ steps.build.outcome }}
+        run: |
+          case $BUILT in
+            success) step=null ;;
+            failure) step='"build"' ;;
+            *) step='"replay"' ;;
+          esac
+          report=$RUNNER_TEMP/report.json
+          [[ -s $report ]] || echo null > "$report"
+          jq -n --arg tag "$TAG" --argjson step "$step" --slurpfile report "$report" \
+            '[{tag: $tag, step: $step, report: $report[0]}]' > "$RUNNER_TEMP/arf-result/result.json"
+
+      - name: Upload the result
+        if: always() && steps.again.outputs.dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arf-result
+          path: ${{ steps.again.outputs.dir }}/result.json
+          retention-days: 30
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs
+          path: |
+            _arf-build/logs/
+            _arf-build/build/meson-logs/
+            _arf-build/mutter-build/meson-logs/
+          retention-days: 30
+
+  publish:
+    name: publish
+    needs: [replay, build]
+    # Also on a day with nothing to publish: it is then seen that this job may still write.
+    if: always() && needs.replay.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.replay.outputs.tag }}
+      RELEASE: ${{ needs.replay.outputs.release }}
+      COMMIT: ${{ needs.replay.outputs.commit }}
+      DATE: ${{ needs.replay.outputs.date }}
+    steps:
+      # Nothing of upstream's runs in this job: no build, no test, no script of the checkout.
+      - name: Update and install git
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Make the checkout this job's own
+        run: chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+
+      - name: Get the program
+        run: |
+          from=https://github.com/arf-io/arf-forks/releases/download/$ARF_FORKS_VERSION/arf-forks-x86_64-linux
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$RUNNER_TEMP/arf-forks" "$from"
+          echo "$ARF_FORKS_SHA256  $RUNNER_TEMP/arf-forks" | sha256sum --check --strict
+          install -m 755 "$RUNNER_TEMP/arf-forks" /usr/local/bin/arf-forks
+          arf-forks --version
+
+      # Before git can sign in: upstream's address never sees this job's token.
+      - name: Make the release commit again
+        if: needs.replay.outputs.tag != '' && needs.build.result == 'success'
+        run: |
+          arf-forks fetch-upstream
+          arf-forks candidate --tag "$TAG" --date "$DATE"
+          test "$(git rev-parse --verify "refs/arf/candidates/$RELEASE^{commit}")" = "$COMMIT"
+          arf-forks verify --candidate "$RELEASE"
+
+      # The token stays in the environment of the steps that name it; git's settings hold no copy.
+      - name: Let git sign in to this repository and see that it may write
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          origin=$(git remote get-url origin)
+          [[ $origin == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]]
+          git config --local "credential.$origin.helper" \
+            '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+          git push --dry-run origin "$GITHUB_SHA:refs/heads/arf-ci/may-this-job-write"
+
+      - name: Publish
+        if: needs.replay.outputs.tag != '' && needs.build.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: arf-forks publish --release "$RELEASE" --expect "$COMMIT"

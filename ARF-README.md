@@ -285,11 +285,20 @@ upstream's tags.
 
 ## How a new upstream tag is taken
 
-The program `arf-forks` replays the series on the new tag and builds the release commit as a
-candidate. The candidate is built and tested before it is published: the line and the tag are pushed
-together. When a patch conflicts, the program stops and reports the patch and the files. A person or a
-coding agent then adapts the series and hands it back in. The rules for that are in
-[AGENTS.md](AGENTS.md).
+The workflow [arf take upstream](.github/workflows/arf-take-upstream.yml) looks for a new upstream tag
+every day, and can be started by hand, also for one named tag. It runs the program
+[arf-forks](https://github.com/arf-io/arf-forks), which replays the series on the new tag and builds
+the release commit as a candidate. The candidate is built and tested with the build job's script before
+it is published: the line and the tag are pushed together. The job that publishes runs nothing of this
+repository: it makes the release commit again from the same tag and date, and publishes it only when it
+is the very commit that was built.
+
+When a patch conflicts, the program stops and reports the patch and the files; nothing is published,
+the run fails, and its artifact `arf-result` says which step it was. A person or a coding agent then
+adapts the series and hands it back in. The rules for that are in [AGENTS.md](AGENTS.md).
+
+The workflow's file is the same in every Arf! Arch! fork and comes from the program's repository
+(`fork/arf-take-upstream.yml`); here it has its time of day and the release of the program filled in.
 
 ## Change log
 
