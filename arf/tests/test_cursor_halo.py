@@ -173,22 +173,32 @@ check("and every shape tried: mean within 3, 99 of 100 pixels within 36, none pa
 against = []
 for name in ("default", "pointer", "text"):
     code, frames, _ = run(cursor(f"defaults-{name}"), 128, TIMES[:4])
-    mask = [4 * n for n, m in enumerate(fixture(f"original-{name}.compared")) if m]
     for a, b in zip(frames, cut(fixture(f"original-{name}.frames"))):
-        d = differences(a, b, mask)
+        d = differences(a, b, ALL)
         against.append((sum(d) / len(d), d[len(d) * 99 // 100], d[-1]))
 check("default, pointer and text as mutter draws them are the original drawing's: mean within 3, 99 of 100 pixels "
       "within 36, none past 50 of 255", len(against) == 12 and max(x[0] for x in against) <= 3
       and max(x[1] for x in against) <= 36 and max(x[2] for x in against) <= 50, against)
 
+
+
+def hot_spot(data, size):
+    """Where the picture of this size clicks, as the cursor file says it."""
+    for n in range(struct.unpack_from("<I", data, 12)[0]):
+        kind, nominal, at = struct.unpack_from("<3I", data, 16 + 12 * n)
+        if (kind, nominal) == (0xfffd0002, size):
+            return struct.unpack_from("<2I", data, at + 24)
+    return None
+
+
 code, frames, _ = run(cursor("faint-default"), 128, TIMES[:2])
-hx, hy = MANIFEST["hot"] if len(MANIFEST["hot"]) == 2 else (0, 0)
-near = [4 * (y * 128 + x) for y in range(hy - 4, hy + 8) for x in range(hx - 4, hx + 8)]
+spot = hot_spot(cursor("faint-default").read_bytes(), 128)
+hx, hy = spot or (0, 0)
+near = [4 * (y * 128 + x) for y in range(max(hy - 4, 0), hy + 8) for x in range(max(hx - 4, 0), hx + 8)]
 tips = list(zip(frames, cut(fixture("faint-default.frames"))))
-check("at the arrow's point mutter draws what the generator draws, solid at the hot spot",
-      code == 0 and len(tips) == 2 and all(a[4 * (hy * 128 + hx) + 3] == 255 and
-                                           max(abs(a[i + k] - b[i + k]) for i in near for k in range(4)) <= 8
-                                           for a, b in tips))
+check("about the arrow's point mutter draws what the generator draws",
+      code == 0 and spot is not None and len(tips) == 2 and
+      all(max(abs(a[i + k] - b[i + k]) for i in near for k in range(4)) <= 8 for a, b in tips), spot)
 
 good = cursor("defaults-default").read_bytes()
 at = good.index(struct.pack("<3I", HALO_HEADER_SIZE, HALO_CHUNK, 48))

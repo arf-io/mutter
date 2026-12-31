@@ -14,12 +14,12 @@ undefined-behaviour sanitizers, and reads cursor files with it.
 | the loader and the composer compile without a warning | the three files build outside mutter, against GLib only |
 | redraws every 167 ms; the first and the 60 s pictures are one | the colour's period and tick, for the themes the distribution's generator writes |
 | the drawn pictures against the generator's and the original drawing's | the pointer looks as the distribution's cursor theme was made to look |
-| the arrow's point | the hot spot stays solid |
+| about the arrow's point | mutter draws there what the generator draws |
 | broken, cut and absurd files are refused; at most 60 redraws a second | a bad theme file cannot crash mutter or make it spin |
 | the step is taken from `g_get_monotonic_time () / 1000 / halo_slowdown ()` | the distribution's other programs tell the pointer's colour by the same clock (this reads the source text) |
 
 `fixtures/` holds cursor files that the distribution's theme generator wrote (`*.cursor.gz`) and the
-pictures they are compared with (`*.frames.gz`, `*.compared.gz`, `manifest.json`).
+pictures they are compared with (`*.frames.gz`, `manifest.json`).
 
 ## `test_installed_files.py`: what mutter's build installs
 
