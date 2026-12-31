@@ -229,7 +229,7 @@ check("an absurd table of contents", refused(good[:12] + struct.pack("<I", 0x7ff
 check("it never redraws more than 60 times a second, whatever a file asks", run(tmp / "bad", 48, (0,))[2] == "16")
 
 
-# the pointer's colour is told by the monotonic clock, as arch-mac-look's shared clock assumes
+# the pointer's colour is told by the monotonic clock, as arf-arch-look's shared clock assumes
 sources = "".join(p.read_text(errors="replace") for p in (TREE / "src").rglob("*.c"))
 check("the step is taken from g_get_monotonic_time () / 1000 / halo_slowdown ()",
       "g_get_monotonic_time () / 1000 / halo_slowdown ()" in sources)
