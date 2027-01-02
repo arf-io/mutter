@@ -305,6 +305,7 @@ The workflow's file is the same in every Arf! Arch! fork and comes from the prog
 Newest first. Entries above the line "Before the fork had releases" are written by `arf-forks` at each release.
 
 <!-- arf:changelog -->
+- **51.2-arf-10** (2027-01-02): upstream 51.2; 16 patches, every name follows the distribution's, arf-arch: the settings schema is org.arf-arch.look
 - **51.2-arf-9** (2026-12-31): upstream 51.2; 16 patches, series carried unchanged; the cursor check and its fixtures follow the distribution's pointer of 30 December
 - **51.2-arf-8** (2026-12-28): upstream 51.2; 16 patches
 

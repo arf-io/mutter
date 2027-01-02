@@ -60,7 +60,7 @@ XcursorImages * xcursor_library_load_images (const char *library,
                                              const char *theme,
                                              int         size);
 
-/* arch-mac: the file a cursor of this theme is loaded from, or NULL */
+/* arf-arch: the file a cursor of this theme is loaded from, or NULL */
 FILE * xcursor_library_open (const char *file,
                              const char *theme);
 
